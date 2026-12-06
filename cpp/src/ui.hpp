@@ -3,6 +3,9 @@
 #include "bridge.hpp"
 #include "engine.hpp"
 
+#include <atomic>
+#include <mutex>
+#include <optional>
 #include <string>
 
 namespace hd2 {
@@ -83,6 +86,11 @@ private:
     int vision_box_[4] = {100, 900, 300, 24};
     float vision_bright_ = 165.0f;
     std::string vision_test_msg_;
+    std::atomic<bool> picking_region_{false};
+    std::atomic<double> pick_countdown_end_{0.0};
+    std::mutex pick_mu_;
+    std::optional<Box> picked_box_;
+    bool pick_cancelled_ = false;
 
     // Safety strings
     char game_title_buf_[128]{};

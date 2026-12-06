@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "region_picker.hpp"
 #include "safety.hpp"
 #include "version.hpp"
 #include "waves.hpp"
@@ -929,14 +930,95 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
 
     ImGui::Spacing();
 
+    // Consume completed region picker result (if any)
+    {
+        std::optional<Box> got;
+        bool cancelled = false;
+        {
+            std::lock_guard<std::mutex> lk(pick_mu_);
+            if (picked_box_.has_value()) {
+                got = picked_box_;
+                picked_box_.reset();
+            }
+            if (pick_cancelled_) {
+                cancelled = true;
+                pick_cancelled_ = false;
+            }
+        }
+        if (got.has_value()) {
+            vision_box_[0] = got->x;
+            vision_box_[1] = got->y;
+            vision_box_[2] = got->w;
+            vision_box_[3] = got->h;
+            draft_.vision.hp_bar = *got;
+            draft_.vision.brightness = vision_bright_;
+            engine_.save_config(draft_, false);
+            double hp = 0.0;
+            if (SourceManager::sample_hp_bar_gdi(*got, vision_bright_, hp)) {
+                char buf[128];
+                std::snprintf(buf, sizeof(buf), "已框选 (%d, %d, %dx%d) | 估算血量 %.1f%%",
+                              got->x, got->y, got->w, got->h, hp * 100.0);
+                vision_test_msg_ = buf;
+            } else {
+                vision_test_msg_ = "已保存框选区域";
+            }
+            show_toast("已更新并保存 HUD 血条区域");
+        } else if (cancelled) {
+            show_toast("已取消框选区域");
+        }
+    }
+
     // Vision HUD box
-    ImGui::BeginChild("VisionCard", ImVec2(0, dp(155)), true);
-    ImGui::Text("HUD 视觉血条区域（仅启用 vision 源时使用）");
+    ImGui::BeginChild("VisionCard", ImVec2(0, dp(200)), true);
+    ImGui::Text("HUD 视觉血条区域（框选后自动保存）");
     ImGui::Separator();
+
+    auto start_picker = [&](int delay_sec) {
+        if (picking_region_.exchange(true)) return;
+        if (delay_sec > 0) {
+            pick_countdown_end_.store(monotonic_now() + (double)delay_sec);
+        } else {
+            pick_countdown_end_.store(0.0);
+        }
+        std::thread([this, delay_sec]() {
+            if (delay_sec > 0) Sleep((DWORD)(delay_sec * 1000));
+            pick_countdown_end_.store(0.0);
+            Box chosen{};
+            bool ok = pick_screen_region_interactive(chosen);
+            {
+                std::lock_guard<std::mutex> lk(pick_mu_);
+                if (ok) picked_box_ = chosen;
+                else pick_cancelled_ = true;
+            }
+            picking_region_.store(false);
+        }).detach();
+    };
+
+    bool busy = picking_region_.load();
+    if (busy) ImGui::BeginDisabled();
+    ImVec4 primary = is_dark_ ? ImVec4(0.12f, 0.46f, 0.80f, 1.0f) : ImVec4(0.00f, 0.40f, 0.75f, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, primary);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+    if (ImGui::Button("框选血条区域（立即）")) start_picker(0);
+    ImGui::PopStyleColor(2);
+    ImGui::SameLine();
+    if (ImGui::Button("延迟 3 秒框选（切回游戏）")) start_picker(3);
+    if (busy) ImGui::EndDisabled();
+
+    double rem = pick_countdown_end_.load() - monotonic_now();
+    if (busy && rem > 0.0) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.90f, 0.55f, 0.12f, 1.0f), "请切回游戏... %.1f 秒后冻结屏幕框选", rem);
+    } else if (busy) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("正在全屏框选（右键或 ESC 取消）...");
+    }
+
+    ImGui::Spacing();
     ImGui::SetNextItemWidth(dp(340));
     ImGui::InputInt4("区域 (x, y, w, h)", vision_box_);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(dp(120));
+    ImGui::SameLine(0, dp(18));
+    ImGui::SetNextItemWidth(dp(130));
     ImGui::InputFloat("亮度阈值", &vision_bright_, 5.0f, 10.0f, "%.0f");
     if (ImGui::Button("测试采样一次")) {
         Box b{vision_box_[0], vision_box_[1], vision_box_[2], vision_box_[3]};

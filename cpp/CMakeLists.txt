@@ -18,6 +18,7 @@ add_executable(HD2-DG-LAB-cpp WIN32
     src/safety.cpp
     src/device.cpp
     src/sources.cpp
+    src/region_picker.cpp
     src/bridge.cpp
     src/update_check.cpp
     src/engine.cpp
