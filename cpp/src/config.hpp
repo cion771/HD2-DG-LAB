@@ -33,8 +33,8 @@ struct HookConfig {
 };
 
 struct SourcesConfig {
-    // Enable both UDP and MDL3 file broadcast (bridge_state.json) by default.
-    std::vector<std::string> enabled = {"game_bridge", "bridge_file"};
+    // Unified MDL3 source (auto-listens bridge_state.json + UDP) and optional HUD vision.
+    std::vector<std::string> enabled = {"mdl3"};
 };
 
 struct VisionConfig {

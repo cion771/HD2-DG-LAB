@@ -27,8 +27,9 @@ void draw_badge(const char* text, const ImVec4& bg, const ImVec4& fg) {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bg);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, bg);
     ImGui::PushStyleColor(ImGuiCol_Text, fg);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 3.0f));
+    const ImVec2 pad = ImGui::GetStyle().FramePadding;
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, pad.y * 1.6f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(pad.x * 0.9f, pad.y * 0.45f));
     ImGui::SmallButton(text);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
@@ -225,7 +226,7 @@ void DesktopUI::render_top_bar(const EngineSnapshot& snap, bool& dark_mode_out) 
             if (tab_ == Tab::Diagnostics || tab_ == Tab::Bridge || tab_ == Tab::Settings) reload_bridge_diag();
         }
         if (sel) ImGui::PopStyleColor(3);
-        ImGui::SameLine(0, 4);
+        ImGui::SameLine(0, dp(4));
     }
 
     // Right aligned controls
@@ -239,7 +240,7 @@ void DesktopUI::render_top_bar(const EngineSnapshot& snap, bool& dark_mode_out) 
         draw_badge("未武装", is_dark_ ? ImVec4(0.24f, 0.27f, 0.31f, 1.0f) : ImVec4(0.88f, 0.89f, 0.91f, 1.0f),
                    is_dark_ ? ImVec4(0.90f, 0.92f, 0.95f, 1.0f) : ImVec4(0.20f, 0.22f, 0.25f, 1.0f));
     }
-    ImGui::SameLine(0, 8);
+    ImGui::SameLine(0, dp(8));
 
     const char* tlabel = (draft_.ui.theme == "dark") ? "深色" : (draft_.ui.theme == "light" ? "浅色" : "自动");
     if (ImGui::Button(tlabel)) {
@@ -249,7 +250,7 @@ void DesktopUI::render_top_bar(const EngineSnapshot& snap, bool& dark_mode_out) 
         engine_.save_config(draft_, false);
         apply_theme(draft_.ui.theme, dark_mode_out);
     }
-    ImGui::SameLine(0, 8);
+    ImGui::SameLine(0, dp(8));
 
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.77f, 0.17f, 0.11f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.87f, 0.22f, 0.16f, 1.0f));
@@ -260,7 +261,7 @@ void DesktopUI::render_top_bar(const EngineSnapshot& snap, bool& dark_mode_out) 
         show_toast("已执行急停：输出已请求归零并解除武装", true);
     }
     ImGui::PopStyleColor(4);
-    ImGui::SameLine(0, 8);
+    ImGui::SameLine(0, dp(8));
 
     if (ImGui::Button("关闭程序")) {
         open_quit_modal_ = true;
@@ -430,9 +431,9 @@ void DesktopUI::render_home(const EngineSnapshot& snap) {
                            c.ok ? "[OK]" : "[..]");
         ImGui::SameLine();
         ImGui::Text("%s", c.label.c_str());
-        ImGui::Indent(24);
+        ImGui::Indent(dp(24));
         ImGui::TextDisabled("%s", c.detail.c_str());
-        ImGui::Unindent(24);
+        ImGui::Unindent(dp(24));
     }
     ImGui::TextWrapped("完成全部检查后，仍需由你手动点击「重新武装」。");
     ImGui::EndChild();
@@ -648,7 +649,7 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
     ImGui::Text("惩罚累积（Ramp）");
     ImGui::Separator();
     ImGui::Checkbox("随事件累积额外强度", &draft_.ramp.enabled);
-    ImGui::SameLine(0, 24);
+    ImGui::SameLine(0, dp(24));
     ImGui::Checkbox("阵亡 / 复活时清零", &draft_.ramp.reset_on_death);
     ImGui::Columns(3, "ramp_cols", false);
     float rp_ev = (float)draft_.ramp.per_event;
@@ -869,20 +870,37 @@ void DesktopUI::render_bridge() {
 void DesktopUI::render_sources(const EngineSnapshot& snap) {
     ImGui::BeginChild("SourcesScroll", ImVec2(0, 0), false);
 
-    ImGui::BeginChild("SrcListCard", ImVec2(0, dp(240)), true);
+    ImGui::BeginChild("SrcListCard", ImVec2(0, dp(175)), true);
     ImGui::Text("事件源管理");
     ImGui::Separator();
-    for (const auto& s : snap.sources) {
-        bool en = has_item(draft_.sources.enabled, s.id);
-        if (ImGui::Checkbox((s.name + "##" + s.id).c_str(), &en)) {
-            set_item(draft_.sources.enabled, s.id, en);
+    if (ImGui::BeginTable("SourcesTbl", 3, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("事件源", ImGuiTableColumnFlags_WidthFixed, dp(210));
+        ImGui::TableSetupColumn("状态", ImGuiTableColumnFlags_WidthFixed, dp(90));
+        ImGui::TableSetupColumn("详情", ImGuiTableColumnFlags_WidthStretch);
+        for (const auto& s : snap.sources) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            bool en = (s.id == "mdl3")
+                ? (has_item(draft_.sources.enabled, "mdl3") ||
+                   has_item(draft_.sources.enabled, "game_bridge") ||
+                   has_item(draft_.sources.enabled, "bridge_file"))
+                : has_item(draft_.sources.enabled, s.id);
+            if (ImGui::Checkbox((s.name + "##" + s.id).c_str(), &en)) {
+                if (s.id == "mdl3") {
+                    set_item(draft_.sources.enabled, "game_bridge", false);
+                    set_item(draft_.sources.enabled, "bridge_file", false);
+                }
+                set_item(draft_.sources.enabled, s.id, en);
+            }
+            ImGui::TableNextColumn();
+            draw_badge(s.receiving ? "接收中" : (s.running ? "监听中" : "未运行"),
+                       s.receiving ? ImVec4(0.14f, 0.58f, 0.28f, 1.0f) : ImVec4(0.32f, 0.35f, 0.40f, 1.0f),
+                       ImVec4(1, 1, 1, 1));
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s（收包 %llu）", s.detail.c_str(), (unsigned long long)s.packets);
         }
-        ImGui::SameLine(240);
-        draw_badge(s.receiving ? "接收中" : (s.running ? "监听中" : "未运行"),
-                   s.receiving ? ImVec4(0.14f, 0.58f, 0.28f, 1.0f) : ImVec4(0.32f, 0.35f, 0.40f, 1.0f),
-                   ImVec4(1, 1, 1, 1));
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s (收包 %llu)", s.detail.c_str(), (unsigned long long)s.packets);
+        ImGui::EndTable();
     }
     ImGui::Spacing();
     if (ImGui::Button("保存事件源配置")) {

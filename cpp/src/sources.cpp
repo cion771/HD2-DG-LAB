@@ -43,14 +43,12 @@ void SourceManager::start(const AppConfig& cfg, SampleCallback on_sample, Direct
         stats_.clear();
     }
 
-    if (has_source(cfg.sources.enabled, "game_bridge")) {
-        threads_.emplace_back(&SourceManager::run_udp, this, cfg.hook.host, cfg.hook.port);
-    }
-    if (has_source(cfg.sources.enabled, "bridge_file")) {
+    bool mdl3_on = has_source(cfg.sources.enabled, "mdl3") ||
+                   has_source(cfg.sources.enabled, "game_bridge") ||
+                   has_source(cfg.sources.enabled, "bridge_file");
+    if (mdl3_on) {
         threads_.emplace_back(&SourceManager::run_bridge_file, this);
-    }
-    if (has_source(cfg.sources.enabled, "http")) {
-        threads_.emplace_back(&SourceManager::run_http, this, cfg.hook.port + 1);
+        threads_.emplace_back(&SourceManager::run_udp, this, cfg.hook.host, cfg.hook.port);
     }
     if (has_source(cfg.sources.enabled, "vision")) {
         threads_.emplace_back(&SourceManager::run_vision, this, cfg.vision);
@@ -75,10 +73,8 @@ void SourceManager::stop() {
 std::vector<SourceStatus> SourceManager::statuses(const AppConfig& cfg) const {
     struct Meta { const char* id; const char* name; const char* desc; };
     static constexpr Meta kCatalog[] = {
-        {"game_bridge", "游戏内桥（UDP）", "接收 MDL3/Lua 桥 UDP 上报的血量、肢体与阵亡状态"},
-        {"bridge_file", "MDL3 桥文件源（bridge_state.json）", "监听 %LOCALAPPDATA%/hd2coyote/bridge_state.json（MDL3 无 FFI 默认出口）"},
-        {"http", "本地 HTTP 事件源", "监听 127.0.0.1:47778 POST /event 接收外部结构化事件"},
-        {"vision", "HUD 视觉血条源（GDI）", "只读截屏采样指定血条区域（不注入游戏进程）"},
+        {"mdl3", "MDL3 游戏内桥", "自动监听 bridge_state.json 与 UDP 47777（优先 HD2Data）"},
+        {"vision", "HUD 视觉识别", "只读截屏采样指定血条区域（不注入游戏进程）"},
     };
     double now = monotonic_now();
     std::lock_guard<std::mutex> lk(stat_mu_);
@@ -88,7 +84,13 @@ std::vector<SourceStatus> SourceManager::statuses(const AppConfig& cfg) const {
         st.id = m.id;
         st.name = m.name;
         st.description = m.desc;
-        st.enabled = has_source(cfg.sources.enabled, m.id);
+        if (std::string(m.id) == "mdl3") {
+            st.enabled = has_source(cfg.sources.enabled, "mdl3") ||
+                         has_source(cfg.sources.enabled, "game_bridge") ||
+                         has_source(cfg.sources.enabled, "bridge_file");
+        } else {
+            st.enabled = has_source(cfg.sources.enabled, m.id);
+        }
         auto it = stats_.find(m.id);
         if (it != stats_.end()) {
             st.running = it->second.running;
@@ -242,8 +244,6 @@ void SourceManager::run_udp(std::string host, int port) {
     }
     if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
         closesocket(s);
-        std::lock_guard<std::mutex> lk(stat_mu_);
-        stats_["game_bridge"].detail = "UDP 端口 " + std::to_string(port) + " 绑定失败";
         return;
     }
     u_long nb = 1;
@@ -251,9 +251,9 @@ void SourceManager::run_udp(std::string host, int port) {
 
     {
         std::lock_guard<std::mutex> lk(stat_mu_);
-        auto& st = stats_["game_bridge"];
+        auto& st = stats_["mdl3"];
         st.running = true;
-        st.detail = "监听 " + host + ":" + std::to_string(port);
+        if (st.detail.empty()) st.detail = "监听 bridge_state.json + UDP " + std::to_string(port);
     }
 
     char buf[8192];
@@ -266,7 +266,7 @@ void SourceManager::run_udp(std::string host, int port) {
             int n = recvfrom(s, buf, sizeof(buf) - 1, 0, nullptr, nullptr);
             if (n > 0) {
                 buf[n] = '\0';
-                parse_json_payload(std::string(buf, (size_t)n), "game_bridge");
+                parse_json_payload(std::string(buf, (size_t)n), "mdl3");
             }
         }
     }
@@ -278,9 +278,9 @@ void SourceManager::run_bridge_file() {
     auto legacy_path = bridge_dir_ / L"state.json";
     {
         std::lock_guard<std::mutex> lk(stat_mu_);
-        auto& st = stats_["bridge_file"];
+        auto& st = stats_["mdl3"];
         st.running = true;
-        st.detail = "监听 " + wide_to_utf8(primary_path.wstring());
+        st.detail = "监听 bridge_state.json + UDP";
     }
     std::string last_content;
     while (!stop_req_.load()) {
@@ -294,7 +294,7 @@ void SourceManager::run_bridge_file() {
                 std::string body = oss.str();
                 if (!body.empty() && body != last_content) {
                     last_content = body;
-                    parse_json_payload(body, "bridge_file");
+                    parse_json_payload(body, "mdl3");
                 }
             }
         }
