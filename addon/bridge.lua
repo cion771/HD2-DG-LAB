@@ -62,12 +62,26 @@ return function(H)
             mock.setup()
             return mock, 'mock source'
         end
-        local runtime = load.try('sources/runtime')
-        if runtime then
-            runtime.setup()
-            local ok, detail = runtime.available()
-            if ok then return runtime, detail end
-            H.log.log('HD2Runtime 不可用：' .. tostring(detail))
+        local want = tostring(H.config.get('source') or 'auto'):lower()
+        if want == 'auto' or want == 'hd2data' then
+            local hd2data = load.try('sources/hd2data')
+            if hd2data then
+                hd2data.setup()
+                local ok, detail = hd2data.available()
+                if ok then return hd2data, detail end
+                H.log.log('HD2Data (MDL3 Data Hub) 不可用：' .. tostring(detail))
+                if want == 'hd2data' then return nil, detail end
+            end
+        end
+        if want == 'auto' or want == 'runtime' then
+            local runtime = load.try('sources/runtime')
+            if runtime then
+                runtime.setup()
+                local ok, detail = runtime.available()
+                if ok then return runtime, detail end
+                H.log.log('HD2Runtime 不可用：' .. tostring(detail))
+                if want == 'runtime' then return nil, detail end
+            end
         end
         local profile_name = H.config.get('profile')
         local profile_factory = load.try('profiles/' .. tostring(profile_name))
@@ -82,6 +96,8 @@ return function(H)
     end
 
     function B.init(ctx, load)
+        B._load = load
+        B._retry_ms = 0
         H.ctx = ctx
         H.compat = load('core/compat')
         H.json = load('core/json')
@@ -128,8 +144,10 @@ return function(H)
         H.source = source
         B.source_reason = detail
         if source then
-            H.meta.profile = (cfg.get('mock') and 'mock') or cfg.get('profile')
-            H.meta.build = (source.name == 'runtime' and 'HD2Runtime') or
+            H.meta.profile = (cfg.get('mock') and 'mock') or
+                             (source.name == 'hd2data' and 'hd2data') or cfg.get('profile')
+            H.meta.build = (source.name == 'hd2data' and 'HD2Data') or
+                           (source.name == 'runtime' and 'HD2Runtime') or
                            (source.name == 'direct' and 'game.dll') or 'mock'
             H.meta.detail = tostring(detail)
             H.sampler.attach(source, detail)
@@ -153,13 +171,33 @@ return function(H)
 
     function B.update(dt)
         if B.dead or B.mode == 'safe' then return end
-        H.clock.step_ms(dt)
+        local now = H.clock.step_ms(dt)
+        if B.mode == 'live' and not H.source and B._load and (now - (B._retry_ms or 0)) >= 2000 then
+            B._retry_ms = now
+            local source, detail = pick_source(B._load)
+            if source then
+                H.source = source
+                B.source_reason = detail
+                H.meta.profile = (H.config.get('mock') and 'mock') or
+                                 (source.name == 'hd2data' and 'hd2data') or H.config.get('profile')
+                H.meta.build = (source.name == 'hd2data' and 'HD2Data') or
+                               (source.name == 'runtime' and 'HD2Runtime') or
+                               (source.name == 'direct' and 'game.dll') or 'mock'
+                H.meta.detail = tostring(detail)
+                if H.sampler then H.sampler.attach(source, detail) end
+                H.log.log('延迟挂载数据源成功: ' .. tostring(detail), true)
+                H.log.status(true, 'live 已挂载：' .. tostring(detail))
+            end
+        end
         if H.sampler then H.sampler.update(dt) end
     end
 
     function B.shutdown(why)
         if B.dead then return end
         B.dead = true
+        if H.source and type(H.source.shutdown) == 'function' then
+            pcall(H.source.shutdown)
+        end
         if H.sampler then
             H.sampler.bye()
             H.log.log('关闭：' .. tostring(why or 'shutdown'), true)

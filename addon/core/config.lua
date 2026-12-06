@@ -10,6 +10,7 @@ return function(H)
         port = 47777,
         interval = 0.10,
         profile = 'steam_25480438',
+        source = 'auto',
         transport = 'auto',
         state_path = nil,
         log_dir = nil,
@@ -20,6 +21,7 @@ return function(H)
     }
 
     local MODES = { safe = true, net = true, recon = true, live = true }
+    local SOURCES = { auto = true, hd2data = true, runtime = true, direct = true }
     local TRANSPORTS = { auto = true, udp = true, file = true, off = true }
 
     local function clamp(value, lo, hi, fallback)
@@ -48,6 +50,10 @@ return function(H)
         local mode = tostring(M.get('mode')):lower()
         if not MODES[mode] then mode = DEFAULTS.mode end
         M.values.mode = mode
+
+        local src = tostring(M.get('source')):lower()
+        if not SOURCES[src] then src = DEFAULTS.source end
+        M.values.source = src
 
         local transport = tostring(M.get('transport')):lower()
         if not TRANSPORTS[transport] then transport = DEFAULTS.transport end

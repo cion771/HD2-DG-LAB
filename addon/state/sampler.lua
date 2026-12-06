@@ -73,14 +73,19 @@ return function(H)
         M.wait_reason = nil
         M.seq = M.seq + 1
         local m = meta()
-        sent = M.net.send({
+        local payload = {
             { 'v', H.PROTOCOL }, { 'ev', 'state' },
             { 't', now / 1000 }, { 'seq', M.seq },
             { 'hp', st.hp }, { 'hp_max', st.hp_max },
             { 'limbs', st.limbs }, { 'bleeding', st.bleeding },
             { 'dead', st.dead },
             { 'build', m.build }, { 'profile', m.profile }, { 'mode', m.mode },
-        })
+        }
+        if st.life then payload[#payload + 1] = { 'life', st.life } end
+        if type(st.effects) == 'table' and #st.effects > 0 then
+            payload[#payload + 1] = { 'effects', st.effects }
+        end
+        sent = M.net.send(payload)
         if sent and not M.ready then
             M.ready = true
             H.log.status(true, string.format('%s 已就绪（%s，transport=%s）',

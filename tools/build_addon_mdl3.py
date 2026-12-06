@@ -78,6 +78,7 @@ EXPECTED = (
     "core/net.lua",
     "core/config.lua",
     "core/clock.lua",
+    "sources/hd2data.lua",
     "sources/runtime.lua",
     "sources/direct.lua",
     "sources/mock.lua",

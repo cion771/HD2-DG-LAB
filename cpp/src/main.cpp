@@ -1,0 +1,330 @@
+#include "engine.hpp"
+#include "safety.hpp"
+#include "ui.hpp"
+#include "version.hpp"
+#include "waves.hpp"
+
+#include <d3d11.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <tchar.h>
+
+#include <imgui.h>
+#include <imgui_impl_dx11.h>
+#include <imgui_impl_win32.h>
+
+#include <cstdio>
+#include <filesystem>
+#include <string>
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+namespace {
+
+ID3D11Device* g_pd3dDevice = nullptr;
+ID3D11DeviceContext* g_pd3dDeviceContext = nullptr;
+IDXGISwapChain* g_pSwapChain = nullptr;
+ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
+UINT g_resizeWidth = 0;
+UINT g_resizeHeight = 0;
+
+void CreateRenderTarget() {
+    ID3D11Texture2D* pBackBuffer = nullptr;
+    if (SUCCEEDED(g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&pBackBuffer))) && pBackBuffer) {
+        g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr, &g_mainRenderTargetView);
+        pBackBuffer->Release();
+    }
+}
+
+void CleanupRenderTarget() {
+    if (g_mainRenderTargetView) {
+        g_mainRenderTargetView->Release();
+        g_mainRenderTargetView = nullptr;
+    }
+}
+
+bool CreateDeviceD3D(HWND hWnd) {
+    DXGI_SWAP_CHAIN_DESC sd{};
+    sd.BufferCount = 2;
+    sd.BufferDesc.Width = 0;
+    sd.BufferDesc.Height = 0;
+    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.BufferDesc.RefreshRate.Numerator = 60;
+    sd.BufferDesc.RefreshRate.Denominator = 1;
+    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.OutputWindow = hWnd;
+    sd.SampleDesc.Count = 1;
+    sd.SampleDesc.Quality = 0;
+    sd.Windowed = TRUE;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
+    UINT createDeviceFlags = 0;
+    D3D_FEATURE_LEVEL featureLevel;
+    const D3D_FEATURE_LEVEL featureLevelArray[2] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+    HRESULT res = D3D11CreateDeviceAndSwapChain(
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, createDeviceFlags,
+        featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain,
+        &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
+    if (res == DXGI_ERROR_UNSUPPORTED) {
+        res = D3D11CreateDeviceAndSwapChain(
+            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, createDeviceFlags,
+            featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain,
+            &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
+    }
+    if (FAILED(res)) return false;
+    CreateRenderTarget();
+    return true;
+}
+
+void CleanupDeviceD3D() {
+    CleanupRenderTarget();
+    if (g_pSwapChain) { g_pSwapChain->Release(); g_pSwapChain = nullptr; }
+    if (g_pd3dDeviceContext) { g_pd3dDeviceContext->Release(); g_pd3dDeviceContext = nullptr; }
+    if (g_pd3dDevice) { g_pd3dDevice->Release(); g_pd3dDevice = nullptr; }
+}
+
+void set_dark_titlebar(HWND hwnd, bool dark) {
+    BOOL val = dark ? TRUE : FALSE;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win10 20H1+ / Win11)
+    DwmSetWindowAttribute(hwnd, 20, &val, sizeof(val));
+}
+
+LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) return true;
+    switch (msg) {
+        case WM_SIZE:
+            if (wParam == SIZE_MINIMIZED) return 0;
+            g_resizeWidth = (UINT)LOWORD(lParam);
+            g_resizeHeight = (UINT)HIWORD(lParam);
+            return 0;
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            mmi->ptMinTrackSize.x = 860;
+            mmi->ptMinTrackSize.y = 620;
+            return 0;
+        }
+        case WM_SYSCOMMAND:
+            if ((wParam & 0xfff0) == SC_KEYMENU) return 0;
+            break;
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hWnd, msg, wParam, lParam);
+}
+
+void load_chinese_font(ImGuiIO& io, float size_px) {
+    wchar_t win_dir[MAX_PATH]{};
+    GetWindowsDirectoryW(win_dir, MAX_PATH);
+    std::filesystem::path fonts_dir = std::filesystem::path(win_dir) / L"Fonts";
+    const wchar_t* candidates[] = {L"msyh.ttc", L"msyh.ttf", L"simhei.ttf", L"simsun.ttc"};
+    for (const wchar_t* name : candidates) {
+        auto p = fonts_dir / name;
+        std::error_code ec;
+        if (std::filesystem::exists(p, ec)) {
+            std::string utf8_path = hd2::wide_to_utf8(p.wstring());
+            ImFont* f = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), size_px, nullptr,
+                                                     io.Fonts->GetGlyphRangesChineseFull());
+            if (f) return;
+        }
+    }
+    io.Fonts->AddFontDefault();
+}
+
+int run_smoke_test(const std::filesystem::path& data_dir, const std::filesystem::path& bridge_dir) {
+    auto cfg_path = data_dir / L"smoke_config.json";
+    hd2::AppConfig cfg;
+    cfg.device.kind = "mock";
+    cfg.save(cfg_path);
+
+    hd2::ControllerEngine engine(cfg_path, data_dir, bridge_dir);
+    auto snap0 = engine.snapshot();
+    if (snap0.armed || snap0.detecting || snap0.device_running) return 10;
+
+    std::string err;
+    if (!engine.start_detection(err)) return 11;
+    // Still disarmed after start_detection!
+    if (engine.snapshot().armed) return 12;
+
+    // Test pulse must be rejected while disarmed
+    if (engine.test_pulse(10.0, 400.0, "pinch", err)) return 13;
+
+    engine.arm();
+    if (!engine.snapshot().armed) return 14;
+    if (!engine.test_pulse(10.0, 400.0, "pinch", err)) return 15;
+    if (!engine.inject_event("damage", 25.0, err)) return 16;
+
+    // Wave builder check
+    auto u = hd2::waves::build_preset("death", 1000.0);
+    if (u.size() != 10) return 17;
+
+    // Verify MDL3 bridge_state.json protocol (heartbeat must NOT renew state; state with hp_max MUST)
+    std::error_code ec;
+    std::filesystem::create_directories(bridge_dir, ec);
+    auto bstate = bridge_dir / L"bridge_state.json";
+    {
+        std::ofstream ofs(bstate, std::ios::binary | std::ios::trunc);
+        ofs << "{\"v\":1,\"ev\":\"heartbeat\",\"build\":\"HD2Data\",\"mode\":\"live\",\"transport\":\"file\"}\n";
+    }
+    Sleep(120);
+    if (engine.snapshot().data_fresh) return 19;
+
+    {
+        std::ofstream ofs(bstate, std::ios::binary | std::ios::trunc);
+        ofs << "{\"v\":1,\"ev\":\"state\",\"hp\":80,\"hp_max\":100,\"limbs\":[0,0,0,0,0,0],\"bleeding\":1,\"dead\":0,\"life\":\"downed\",\"effects\":[\"bleed\",\"fire\"],\"build\":\"HD2Data\"}\n";
+    }
+    Sleep(120);
+    auto snap_mdl3 = engine.snapshot();
+    if (!snap_mdl3.data_fresh || !snap_mdl3.hp.has_value() || std::abs(*snap_mdl3.hp - 0.8) > 0.02) return 20;
+    if (snap_mdl3.life != "downed" || snap_mdl3.effects.size() != 2 || snap_mdl3.build_tag != "HD2Data") return 21;
+
+    engine.trip("smoke_test");
+    if (engine.snapshot().armed) return 18;
+    engine.close("smoke_done");
+    std::filesystem::remove(cfg_path, ec);
+    std::filesystem::remove(bstate, ec);
+    return 0;
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+    // Enable Per-Monitor DPI awareness v2 if available
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+        using SetDpiFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
+        if (auto fn = reinterpret_cast<SetDpiFn>(GetProcAddress(user32, "SetProcessDpiAwarenessContext"))) {
+            fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
+
+    std::filesystem::path data_dir = hd2::default_data_dir();
+    std::filesystem::path bridge_dir = hd2::default_bridge_dir();
+    std::filesystem::path config_path;
+    bool smoke_test = false;
+
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv) {
+        for (int i = 1; i < argc; ++i) {
+            std::wstring a = argv[i];
+            if (a == L"--config" && i + 1 < argc) config_path = argv[++i];
+            else if (a == L"--data-dir" && i + 1 < argc) data_dir = argv[++i];
+            else if (a == L"--bridge-dir" && i + 1 < argc) bridge_dir = argv[++i];
+            else if (a == L"--smoke-test") smoke_test = true;
+        }
+        LocalFree(argv);
+    }
+
+    if (smoke_test) {
+        std::error_code ec;
+        std::filesystem::create_directories(data_dir, ec);
+        return run_smoke_test(data_dir, bridge_dir);
+    }
+
+    hd2::SingleInstance single;
+    if (!single.acquire()) {
+        MessageBoxW(nullptr, L"HD2-DG-LAB 桌面程序已在运行，请切换到已有窗口。", L"HD2-DG-LAB", MB_OK | MB_ICONINFORMATION);
+        return 0;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(data_dir, ec);
+    if (config_path.empty()) config_path = data_dir / L"config.json";
+    hd2::FileLogger::instance().init(data_dir / L"desktop.log");
+    hd2::log_info("HD2-DG-LAB 原生 C++ 桌面端启动 v" + std::string(hd2::APP_VERSION));
+
+    hd2::ControllerEngine engine(config_path, data_dir, bridge_dir);
+    hd2::DesktopUI ui(engine);
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_CLASSDC;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInstance;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"HD2DGLABNativeWindow";
+    RegisterClassExW(&wc);
+
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"HD2-DG-LAB",
+                              WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                              1220, 840, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!hwnd || !CreateDeviceD3D(hwnd)) {
+        CleanupDeviceD3D();
+        UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        engine.close("图形初始化失败");
+        MessageBoxW(nullptr, L"无法初始化 DirectX 11 图形界面。", L"HD2-DG-LAB", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+
+    bool dark_mode = hd2::system_prefers_dark();
+    set_dark_titlebar(hwnd, dark_mode);
+
+    ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.IniFilename = nullptr; // Don't litter imgui.ini in working directory
+    load_chinese_font(io, 17.5f);
+
+    ImGui_ImplWin32_Init(hwnd);
+    ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+
+    bool running = true;
+    bool prev_dark = dark_mode;
+    while (running) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            if (msg.message == WM_QUIT) running = false;
+        }
+        if (!running) break;
+
+        if (g_resizeWidth != 0 && g_resizeHeight != 0) {
+            CleanupRenderTarget();
+            g_pSwapChain->ResizeBuffers(0, g_resizeWidth, g_resizeHeight, DXGI_FORMAT_UNKNOWN, 0);
+            g_resizeWidth = g_resizeHeight = 0;
+            CreateRenderTarget();
+        }
+
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+
+        if (!ui.render(dark_mode)) {
+            running = false;
+        }
+        if (dark_mode != prev_dark) {
+            prev_dark = dark_mode;
+            set_dark_titlebar(hwnd, dark_mode);
+        }
+
+        ImGui::Render();
+        const float clear_col[4] = {
+            dark_mode ? 0.082f : 0.965f,
+            dark_mode ? 0.090f : 0.965f,
+            dark_mode ? 0.102f : 0.957f,
+            1.0f
+        };
+        g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
+        g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_col);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+
+        g_pSwapChain->Present(1, 0);
+    }
+
+    // Safe shutdown: trip & stop device BEFORE tearing down window
+    engine.close("桌面窗口关闭");
+
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+    CleanupDeviceD3D();
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    return 0;
+}
