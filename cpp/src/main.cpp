@@ -13,6 +13,7 @@
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -27,6 +28,25 @@ IDXGISwapChain* g_pSwapChain = nullptr;
 ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 UINT g_resizeWidth = 0;
 UINT g_resizeHeight = 0;
+float g_dpiScale = 1.0f;
+
+float get_system_dpi_scale() {
+    HDC hdc = GetDC(nullptr);
+    int dpi = hdc ? GetDeviceCaps(hdc, LOGPIXELSX) : 96;
+    if (hdc) ReleaseDC(nullptr, hdc);
+    return std::max(1.0f, (float)dpi / 96.0f);
+}
+
+float get_window_dpi_scale(HWND hwnd) {
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+        using GetDpiWinFn = UINT(WINAPI*)(HWND);
+        if (auto fn = reinterpret_cast<GetDpiWinFn>(reinterpret_cast<void*>(GetProcAddress(user32, "GetDpiForWindow")))) {
+            UINT dpi = fn(hwnd);
+            if (dpi >= 96) return (float)dpi / 96.0f;
+        }
+    }
+    return get_system_dpi_scale();
+}
 
 void CreateRenderTarget() {
     ID3D11Texture2D* pBackBuffer = nullptr;
@@ -98,10 +118,20 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             g_resizeWidth = (UINT)LOWORD(lParam);
             g_resizeHeight = (UINT)HIWORD(lParam);
             return 0;
+        case WM_DPICHANGED: {
+            UINT dpi = HIWORD(wParam);
+            if (dpi >= 96) g_dpiScale = (float)dpi / 96.0f;
+            if (auto* rect = reinterpret_cast<const RECT*>(lParam)) {
+                SetWindowPos(hWnd, nullptr, rect->left, rect->top,
+                             rect->right - rect->left, rect->bottom - rect->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            return 0;
+        }
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-            mmi->ptMinTrackSize.x = 860;
-            mmi->ptMinTrackSize.y = 620;
+            mmi->ptMinTrackSize.x = (LONG)(860.0f * g_dpiScale);
+            mmi->ptMinTrackSize.y = (LONG)(620.0f * g_dpiScale);
             return 0;
         }
         case WM_SYSCOMMAND:
@@ -119,12 +149,16 @@ void load_chinese_font(ImGuiIO& io, float size_px) {
     GetWindowsDirectoryW(win_dir, MAX_PATH);
     std::filesystem::path fonts_dir = std::filesystem::path(win_dir) / L"Fonts";
     const wchar_t* candidates[] = {L"msyh.ttc", L"msyh.ttf", L"simhei.ttf", L"simsun.ttc"};
+    ImFontConfig cfg;
+    cfg.OversampleH = 2;
+    cfg.OversampleV = 2;
+    cfg.PixelSnapH = true;
     for (const wchar_t* name : candidates) {
         auto p = fonts_dir / name;
         std::error_code ec;
         if (std::filesystem::exists(p, ec)) {
             std::string utf8_path = hd2::wide_to_utf8(p.wstring());
-            ImFont* f = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), size_px, nullptr,
+            ImFont* f = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), size_px, &cfg,
                                                      io.Fonts->GetGlyphRangesChineseFull());
             if (f) return;
         }
@@ -193,10 +227,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     // Enable Per-Monitor DPI awareness v2 if available
     if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
         using SetDpiFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
-        if (auto fn = reinterpret_cast<SetDpiFn>(GetProcAddress(user32, "SetProcessDpiAwarenessContext"))) {
+        if (auto fn = reinterpret_cast<SetDpiFn>(reinterpret_cast<void*>(GetProcAddress(user32, "SetProcessDpiAwarenessContext")))) {
             fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
     }
+    g_dpiScale = get_system_dpi_scale();
 
     std::filesystem::path data_dir = hd2::default_data_dir();
     std::filesystem::path bridge_dir = hd2::default_bridge_dir();
@@ -246,9 +281,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     wc.lpszClassName = L"HD2DGLABNativeWindow";
     RegisterClassExW(&wc);
 
+    int init_w = (int)(1180.0f * g_dpiScale);
+    int init_h = (int)(820.0f * g_dpiScale);
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"HD2-DG-LAB",
                               WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                              1220, 840, nullptr, nullptr, wc.hInstance, nullptr);
+                              init_w, init_h, nullptr, nullptr, wc.hInstance, nullptr);
     if (!hwnd || !CreateDeviceD3D(hwnd)) {
         CleanupDeviceD3D();
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
@@ -256,6 +293,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         MessageBoxW(nullptr, L"无法初始化 DirectX 11 图形界面。", L"HD2-DG-LAB", MB_OK | MB_ICONERROR);
         return 1;
     }
+
+    g_dpiScale = get_window_dpi_scale(hwnd);
+    ui.set_dpi_scale(g_dpiScale);
 
     bool dark_mode = hd2::system_prefers_dark();
     set_dark_titlebar(hwnd, dark_mode);
@@ -268,7 +308,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.IniFilename = nullptr; // Don't litter imgui.ini in working directory
-    load_chinese_font(io, 17.5f);
+    load_chinese_font(io, std::round(17.5f * g_dpiScale));
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
@@ -295,6 +335,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
+        ui.set_dpi_scale(g_dpiScale);
         if (!ui.render(dark_mode)) {
             running = false;
         }

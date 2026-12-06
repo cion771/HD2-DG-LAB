@@ -8,6 +8,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -128,15 +129,17 @@ void DesktopUI::reload_bridge_diag() {
 
 void DesktopUI::apply_theme(const std::string& mode, bool& dark_mode_out) {
     bool dark = (mode == "dark") || (mode == "system" && system_prefers_dark());
-    if (applied_theme_ == mode && is_dark_ == dark) {
+    if (applied_theme_ == mode && is_dark_ == dark && std::abs(applied_dpi_ - dpi_scale_) < 0.01f) {
         dark_mode_out = is_dark_;
         return;
     }
     applied_theme_ = mode;
     is_dark_ = dark;
+    applied_dpi_ = dpi_scale_;
     dark_mode_out = dark;
 
     ImGuiStyle& st = ImGui::GetStyle();
+    st = ImGuiStyle();
     st.WindowPadding = ImVec2(14, 12);
     st.FramePadding = ImVec2(10, 6);
     st.ItemSpacing = ImVec2(10, 8);
@@ -151,6 +154,7 @@ void DesktopUI::apply_theme(const std::string& mode, bool& dark_mode_out) {
     st.TabRounding = 6.0f;
     st.ChildBorderSize = 1.0f;
     st.FrameBorderSize = 1.0f;
+    st.ScaleAllSizes(dpi_scale_);
 
     ImVec4* c = st.Colors;
     if (dark) {
@@ -195,12 +199,12 @@ void DesktopUI::apply_theme(const std::string& mode, bool& dark_mode_out) {
 }
 
 void DesktopUI::render_top_bar(const EngineSnapshot& snap, bool& dark_mode_out) {
-    ImGui::BeginChild("TopBar", ImVec2(0, 52), true, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("TopBar", ImVec2(0, dp(52)), true, ImGuiWindowFlags_NoScrollbar);
     ImGui::AlignTextToFramePadding();
     ImGui::Text("HD2-DG-LAB");
     ImGui::SameLine();
     ImGui::TextDisabled("v%s", APP_VERSION);
-    ImGui::SameLine(0, 18);
+    ImGui::SameLine(0, dp(18));
 
     struct Nav { Tab tab; const char* label; };
     static constexpr Nav kNavs[] = {
@@ -218,14 +222,14 @@ void DesktopUI::render_top_bar(const EngineSnapshot& snap, bool& dark_mode_out) 
         }
         if (ImGui::Button(n.label)) {
             tab_ = n.tab;
-            if (tab_ == Tab::Diagnostics || tab_ == Tab::Bridge) reload_bridge_diag();
+            if (tab_ == Tab::Diagnostics || tab_ == Tab::Bridge || tab_ == Tab::Settings) reload_bridge_diag();
         }
         if (sel) ImGui::PopStyleColor(3);
         ImGui::SameLine(0, 4);
     }
 
     // Right aligned controls
-    float right_w = 340.0f;
+    float right_w = dp(340.0f);
     float avail = ImGui::GetContentRegionAvail().x;
     if (avail > right_w) ImGui::SameLine(ImGui::GetCursorPosX() + (avail - right_w));
 
@@ -269,9 +273,9 @@ void DesktopUI::render_home(const EngineSnapshot& snap) {
 
     ImGui::BeginChild("HomeLeft", ImVec2(left_w, 0), false);
     // Output card
-    ImGui::BeginChild("OutputCard", ImVec2(0, 178), true);
+    ImGui::BeginChild("OutputCard", ImVec2(0, dp(182)), true);
     ImGui::Text("通道实时输出");
-    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 180);
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - dp(190));
     ImGui::TextDisabled("当前 %.1f%%  |  累计 %.1f s", snap.current_pct, snap.session_seconds);
     ImGui::Separator();
 
@@ -279,13 +283,13 @@ void DesktopUI::render_home(const EngineSnapshot& snap) {
     {
         float fracA = (snap.device_state.limit_a > 0) ? (float)snap.output_a / (float)snap.device_state.limit_a : 0.0f;
         ImGui::Text("A 通道：%d / %d", snap.output_a, snap.device_state.limit_a);
-        ImGui::ProgressBar(std::clamp(fracA, 0.0f, 1.0f), ImVec2(-1, 16));
+        ImGui::ProgressBar(std::clamp(fracA, 0.0f, 1.0f), ImVec2(-1, dp(16)));
     }
     ImGui::NextColumn();
     {
         float fracB = (snap.device_state.limit_b > 0) ? (float)snap.output_b / (float)snap.device_state.limit_b : 0.0f;
         ImGui::Text("B 通道：%d / %d", snap.output_b, snap.device_state.limit_b);
-        ImGui::ProgressBar(std::clamp(fracB, 0.0f, 1.0f), ImVec2(-1, 16));
+        ImGui::ProgressBar(std::clamp(fracB, 0.0f, 1.0f), ImVec2(-1, dp(16)));
     }
     ImGui::Columns(1);
     ImGui::Spacing();
@@ -321,7 +325,7 @@ void DesktopUI::render_home(const EngineSnapshot& snap) {
     ImGui::Spacing();
 
     // Battlefield telemetry card
-    ImGui::BeginChild("TelemetryCard", ImVec2(0, 178), true);
+    ImGui::BeginChild("TelemetryCard", ImVec2(0, dp(186)), true);
     ImGui::Text("战场遥测");
     ImGui::SameLine();
     if (!snap.life.empty()) {
@@ -344,10 +348,10 @@ void DesktopUI::render_home(const EngineSnapshot& snap) {
         std::snprintf(ov, sizeof(ov), "HP %.0f%%", hp * 100.0f);
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram, hp <= 0.35f ? ImVec4(0.85f, 0.22f, 0.18f, 1.0f)
                                                                   : ImVec4(0.16f, 0.68f, 0.38f, 1.0f));
-        ImGui::ProgressBar(std::clamp(hp, 0.0f, 1.0f), ImVec2(-1, 22), ov);
+        ImGui::ProgressBar(std::clamp(hp, 0.0f, 1.0f), ImVec2(-1, dp(22)), ov);
         ImGui::PopStyleColor();
     } else {
-        ImGui::ProgressBar(0.0f, ImVec2(-1, 22), "HP 暂无数据");
+        ImGui::ProgressBar(0.0f, ImVec2(-1, dp(22)), "HP 暂无数据");
     }
     ImGui::Spacing();
     ImGui::Text("异常状态 (HD2Data)：");
@@ -402,7 +406,7 @@ void DesktopUI::render_home(const EngineSnapshot& snap) {
 
     ImGui::BeginChild("HomeRight", ImVec2(0, 0), false);
     // Runtime status
-    ImGui::BeginChild("StatusCard", ImVec2(0, 178), true);
+    ImGui::BeginChild("StatusCard", ImVec2(0, dp(182)), true);
     ImGui::Text("运行状态");
     ImGui::Separator();
     ImGui::Text("运行模式：独立原生 C++20 引擎");
@@ -416,7 +420,7 @@ void DesktopUI::render_home(const EngineSnapshot& snap) {
     ImGui::Spacing();
 
     // Startup checklist
-    ImGui::BeginChild("ChecklistCard", ImVec2(0, 250), true);
+    ImGui::BeginChild("ChecklistCard", ImVec2(0, dp(265)), true);
     int passed = 0;
     for (const auto& c : snap.startup_checks) if (c.ok) ++passed;
     ImGui::Text("启动检查向导（%d / %zu）", passed, snap.startup_checks.size());
@@ -451,7 +455,7 @@ void DesktopUI::render_device(const EngineSnapshot& snap) {
     float left_w = ImGui::GetContentRegionAvail().x * 0.56f;
 
     ImGui::BeginChild("DevLeft", ImVec2(left_w, 0), false);
-    ImGui::BeginChild("QrCard", ImVec2(0, 390), true);
+    ImGui::BeginChild("QrCard", ImVec2(0, dp(400)), true);
     ImGui::Text("连接 DG-LAB App");
     ImGui::SameLine();
     draw_badge(snap.device_state.status.c_str(),
@@ -462,7 +466,7 @@ void DesktopUI::render_device(const EngineSnapshot& snap) {
     ImGui::Checkbox("显示连接二维码", &show_qr_);
     if (snap.device_running && snap.device_kind == "socket") {
         if (show_qr_) {
-            draw_qr_code(snap.qr_payload, 210.0f);
+            draw_qr_code(snap.qr_payload, dp(210.0f));
         } else {
             ImGui::TextDisabled("二维码已隐藏（隐私保护）");
         }
@@ -497,10 +501,10 @@ void DesktopUI::render_device(const EngineSnapshot& snap) {
     draw_badge("可能产生真实输出", ImVec4(0.75f, 0.45f, 0.08f, 1.0f), ImVec4(1, 1, 1, 1));
     ImGui::Separator();
     ImGui::TextWrapped("测试仍受武装状态与安全上限约束。先启动设备服务并手动重新武装，再发送。");
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(dp(160));
     ImGui::InputFloat("强度（相对上限 %）", &test_pct_, 1.0f, 5.0f, "%.1f");
     test_pct_ = std::clamp(test_pct_, 0.1f, 100.0f);
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(dp(160));
     ImGui::InputFloat("持续时间（ms）", &test_ms_, 100.0f, 500.0f, "%.0f");
     test_ms_ = std::clamp(test_ms_, 100.0f, 5000.0f);
     if (ImGui::Button("发送测试脉冲")) {
@@ -546,7 +550,7 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
     ImGui::BeginChild("RulesScroll", ImVec2(0, 0), false);
 
     // Per-event rules
-    ImGui::BeginChild("EventRulesCard", ImVec2(0, 320), true);
+    ImGui::BeginChild("EventRulesCard", ImVec2(0, dp(320)), true);
     ImGui::Text("事件强度规则（含 MDL3 HD2Data 异常状态与倒地）");
     ImGui::Separator();
     if (ImGui::BeginTable("RulesTbl", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
@@ -606,7 +610,7 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
     ImGui::Spacing();
 
     // Safety limits
-    ImGui::BeginChild("SafetyCard", ImVec2(0, 260), true);
+    ImGui::BeginChild("SafetyCard", ImVec2(0, dp(260)), true);
     ImGui::Text("安全边界与通道倍率");
     ImGui::Separator();
     ImGui::Columns(3, "saf_cols", false);
@@ -640,7 +644,7 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
     ImGui::Spacing();
 
     // Ramp settings
-    ImGui::BeginChild("RampCard", ImVec2(0, 170), true);
+    ImGui::BeginChild("RampCard", ImVec2(0, dp(175)), true);
     ImGui::Text("惩罚累积（Ramp）");
     ImGui::Separator();
     ImGui::Checkbox("随事件累积额外强度", &draft_.ramp.enabled);
@@ -674,7 +678,7 @@ void DesktopUI::render_waves(const EngineSnapshot&) {
     auto presets = waves::preset_names();
 
     ImGui::BeginChild("WaveLeft", ImVec2(left_w, 0), false);
-    ImGui::BeginChild("WaveListCard", ImVec2(0, 310), true);
+    ImGui::BeginChild("WaveListCard", ImVec2(0, dp(310)), true);
     ImGui::Text("内置预设与已保存波形");
     ImGui::Separator();
     ImGui::TextDisabled("内置预设：");
@@ -749,7 +753,7 @@ void DesktopUI::render_waves(const EngineSnapshot&) {
     ImGui::InputFloat("峰值 (%)", &wave_peak_, 5.0f, 10.0f, "%.0f");
     wave_peak_ = std::clamp(wave_peak_, 1.0f, 100.0f);
     ImGui::Text("自定义 16 位十六进制单元（留空则使用预设）：");
-    ImGui::InputTextMultiline("##wunits", wave_units_buf_, sizeof(wave_units_buf_), ImVec2(-1, 80));
+    ImGui::InputTextMultiline("##wunits", wave_units_buf_, sizeof(wave_units_buf_), ImVec2(-1, dp(80)));
 
     // Live waveform preview
     std::vector<std::string> preview_units = waves::parse_units_text(wave_units_buf_);
@@ -761,7 +765,7 @@ void DesktopUI::render_waves(const EngineSnapshot&) {
     ImGui::Spacing();
     ImGui::Text("波形预览（%zu 单元 / 25ms 子脉冲）：", preview_units.size());
     if (!samples.empty()) {
-        ImGui::PlotHistogram("##wplot", samples.data(), (int)samples.size(), 0, nullptr, 0.0f, 100.0f, ImVec2(-1, 110));
+        ImGui::PlotHistogram("##wplot", samples.data(), (int)samples.size(), 0, nullptr, 0.0f, 100.0f, ImVec2(-1, dp(110)));
     }
     ImGui::Spacing();
     if (ImGui::Button("保存波形")) {
@@ -804,7 +808,7 @@ void DesktopUI::render_bridge() {
     ImGui::BeginChild("BridgeScroll", ImVec2(0, 0), false);
 
     // MDL3 3.0.0-dev.47 + HD2 Data Hub status & deployment card
-    ImGui::BeginChild("Mdl3Card", ImVec2(0, 175), true);
+    ImGui::BeginChild("Mdl3Card", ImVec2(0, dp(180)), true);
     ImGui::Text("MDL3 3.0.0-dev.47 + HD2 Data Hub 0.6.0");
     ImGui::SameLine();
     draw_badge(diag_.mdl3.mdl3_installed ? "已检测到 MDL3" : "未检测到 MDL3",
@@ -845,54 +849,16 @@ void DesktopUI::render_bridge() {
 
     ImGui::Spacing();
 
-    ImGui::BeginChild("BridgeCard", ImVec2(0, 0), true);
-    ImGui::TextColored(ImVec4(0.86f, 0.52f, 0.10f, 1.0f), "提示：桥配置写入后需重启游戏（也可在游戏内按 ESC -> MDL3 设置调整）。");
-    ImGui::Separator();
-
-    const char* modes[] = {"safe", "net", "recon", "live"};
-    int mi = 0;
-    for (int i = 0; i < 4; ++i) if (bridge_draft_.mode == modes[i]) mi = i;
-    ImGui::SetNextItemWidth(260);
-    if (ImGui::Combo("运行档位 (mode)", &mi, modes, 4)) bridge_draft_.mode = modes[mi];
-
-    const char* srcs[] = {"auto (优先 HD2Data)", "hd2data (仅 MDL3 Data Hub)", "direct (旧版偏移兜底)"};
-    const char* src_vals[] = {"auto", "hd2data", "direct"};
-    int si = 0;
-    for (int i = 0; i < 3; ++i) if (bridge_draft_.source == src_vals[i]) si = i;
-    ImGui::SetNextItemWidth(260);
-    if (ImGui::Combo("游戏数据源 (source)", &si, srcs, 3)) bridge_draft_.source = src_vals[si];
-
-    const char* trs[] = {"auto (无 FFI 自动走文件)", "file (bridge_state.json)", "udp (127.0.0.1)"};
-    const char* tr_vals[] = {"auto", "file", "udp"};
-    int ti = 0;
-    for (int i = 0; i < 3; ++i) if (bridge_draft_.transport == tr_vals[i]) ti = i;
-    ImGui::SetNextItemWidth(260);
-    if (ImGui::Combo("传输方式 (transport)", &ti, trs, 3)) bridge_draft_.transport = tr_vals[ti];
-
-    ImGui::SetNextItemWidth(260);
-    ImGui::InputText("兜底方案 (profile)", bridge_profile_, sizeof(bridge_profile_));
-    ImGui::SetNextItemWidth(260);
-    ImGui::InputInt("UDP 端口", &bridge_draft_.port);
-    bridge_draft_.port = std::clamp(bridge_draft_.port, 1024, 65535);
-    float iv = (float)bridge_draft_.interval;
-    ImGui::SetNextItemWidth(260);
-    if (ImGui::InputFloat("上报间隔（秒）", &iv, 0.02f, 0.1f, "%.2f")) bridge_draft_.interval = std::clamp((double)iv, 0.02, 5.0);
-
-    ImGui::Spacing();
-    if (ImGui::Button("写入桥配置（自动备份 .bak）")) {
-        bridge_draft_.profile = bridge_profile_;
-        std::string err;
-        if (write_bridge_config(engine_.bridge_dir(), bridge_draft_, err)) {
-            reload_bridge_diag();
-            show_toast("已写入 bridge_config.lua，重启游戏后生效");
-        } else {
-            show_toast("写入失败：" + err, true);
-        }
+    ImGui::BeginChild("BridgePreviewCard", ImVec2(0, 0), true);
+    ImGui::Text("当前桥配置预览（bridge_config.lua）");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("前往设置修改桥配置")) {
+        tab_ = Tab::Settings;
+        reload_bridge_diag();
     }
-    ImGui::Spacing();
-    ImGui::TextDisabled("路径：%s", diag_.config_path.c_str());
     ImGui::Separator();
-    ImGui::Text("当前配置预览：");
+    ImGui::TextDisabled("路径：%s", diag_.config_path.c_str());
+    ImGui::Spacing();
     std::string preview = render_bridge_config(bridge_draft_);
     ImGui::TextUnformatted(preview.c_str());
     ImGui::EndChild();
@@ -903,7 +869,7 @@ void DesktopUI::render_bridge() {
 void DesktopUI::render_sources(const EngineSnapshot& snap) {
     ImGui::BeginChild("SourcesScroll", ImVec2(0, 0), false);
 
-    ImGui::BeginChild("SrcListCard", ImVec2(0, 235), true);
+    ImGui::BeginChild("SrcListCard", ImVec2(0, dp(240)), true);
     ImGui::Text("事件源管理");
     ImGui::Separator();
     for (const auto& s : snap.sources) {
@@ -928,13 +894,13 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
     ImGui::Spacing();
 
     // Vision HUD box
-    ImGui::BeginChild("VisionCard", ImVec2(0, 150), true);
+    ImGui::BeginChild("VisionCard", ImVec2(0, dp(155)), true);
     ImGui::Text("HUD 视觉血条区域（仅启用 vision 源时使用）");
     ImGui::Separator();
-    ImGui::SetNextItemWidth(340);
+    ImGui::SetNextItemWidth(dp(340));
     ImGui::InputInt4("区域 (x, y, w, h)", vision_box_);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(120);
+    ImGui::SetNextItemWidth(dp(120));
     ImGui::InputFloat("亮度阈值", &vision_bright_, 5.0f, 10.0f, "%.0f");
     if (ImGui::Button("测试采样一次")) {
         Box b{vision_box_[0], vision_box_[1], vision_box_[2], vision_box_[3]};
@@ -977,10 +943,10 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
         "damage", "limb_injury", "status_effect", "downed",
         "death", "revive", "low_health", "state"
     };
-    ImGui::SetNextItemWidth(240);
+    ImGui::SetNextItemWidth(dp(240));
     ImGui::Combo("事件类型", &inject_kind_idx_, kinds, 8);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(140);
+    ImGui::SetNextItemWidth(dp(140));
     ImGui::InputFloat("数值 (%)", &inject_val_, 5.0f, 10.0f, "%.1f");
     inject_val_ = std::clamp(inject_val_, 0.0f, 100.0f);
     ImGui::SameLine();
@@ -1038,13 +1004,13 @@ void DesktopUI::render_diagnostics(const EngineSnapshot& snap) {
 void DesktopUI::render_settings(const EngineSnapshot& snap, bool& dark_mode_out) {
     ImGui::BeginChild("SettingsScroll", ImVec2(0, 0), false);
 
-    ImGui::BeginChild("ThemeCard", ImVec2(0, 100), true);
+    ImGui::BeginChild("ThemeCard", ImVec2(0, dp(105)), true);
     ImGui::Text("外观");
     ImGui::Separator();
     const char* themes[] = {"跟随系统 (system)", "浅色 (light)", "深色 (dark)"};
     const char* vals[] = {"system", "light", "dark"};
     int ti = (draft_.ui.theme == "light") ? 1 : (draft_.ui.theme == "dark" ? 2 : 0);
-    ImGui::SetNextItemWidth(240);
+    ImGui::SetNextItemWidth(dp(240));
     if (ImGui::Combo("应用主题", &ti, themes, 3)) {
         draft_.ui.theme = vals[ti];
         engine_.save_config(draft_, false);
@@ -1054,7 +1020,60 @@ void DesktopUI::render_settings(const EngineSnapshot& snap, bool& dark_mode_out)
 
     ImGui::Spacing();
 
-    ImGui::BeginChild("UpdateCard", ImVec2(0, 150), true);
+    ImGui::BeginChild("BridgeSettingsCard", ImVec2(0, dp(335)), true);
+    ImGui::Text("游戏内桥配置");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("重新读取")) reload_bridge_diag();
+    ImGui::TextColored(ImVec4(0.86f, 0.52f, 0.10f, 1.0f), "提示：桥配置写入后需重启游戏（也可在游戏内按 ESC -> MDL3 设置调整）。");
+    ImGui::Separator();
+
+    const char* modes[] = {"safe", "net", "recon", "live"};
+    int mi = 0;
+    for (int i = 0; i < 4; ++i) if (bridge_draft_.mode == modes[i]) mi = i;
+    ImGui::SetNextItemWidth(dp(260));
+    if (ImGui::Combo("运行档位 (mode)", &mi, modes, 4)) bridge_draft_.mode = modes[mi];
+
+    const char* srcs[] = {"auto (优先 HD2Data)", "hd2data (仅 MDL3 Data Hub)", "direct (旧版偏移兜底)"};
+    const char* src_vals[] = {"auto", "hd2data", "direct"};
+    int si = 0;
+    for (int i = 0; i < 3; ++i) if (bridge_draft_.source == src_vals[i]) si = i;
+    ImGui::SetNextItemWidth(dp(260));
+    if (ImGui::Combo("游戏数据源 (source)", &si, srcs, 3)) bridge_draft_.source = src_vals[si];
+
+    const char* trs[] = {"auto (无 FFI 自动走文件)", "file (bridge_state.json)", "udp (127.0.0.1)"};
+    const char* tr_vals[] = {"auto", "file", "udp"};
+    int tr_i = 0;
+    for (int i = 0; i < 3; ++i) if (bridge_draft_.transport == tr_vals[i]) tr_i = i;
+    ImGui::SetNextItemWidth(dp(260));
+    if (ImGui::Combo("传输方式 (transport)", &tr_i, trs, 3)) bridge_draft_.transport = tr_vals[tr_i];
+
+    ImGui::SetNextItemWidth(dp(260));
+    ImGui::InputText("兜底方案 (profile)", bridge_profile_, sizeof(bridge_profile_));
+    ImGui::SetNextItemWidth(dp(260));
+    ImGui::InputInt("UDP 端口", &bridge_draft_.port);
+    bridge_draft_.port = std::clamp(bridge_draft_.port, 1024, 65535);
+    float iv = (float)bridge_draft_.interval;
+    ImGui::SetNextItemWidth(dp(260));
+    if (ImGui::InputFloat("上报间隔（秒）", &iv, 0.02f, 0.1f, "%.2f")) bridge_draft_.interval = std::clamp((double)iv, 0.02, 5.0);
+
+    ImGui::Spacing();
+    if (ImGui::Button("写入桥配置（自动备份 .bak）")) {
+        bridge_draft_.profile = bridge_profile_;
+        std::string err;
+        if (write_bridge_config(engine_.bridge_dir(), bridge_draft_, err)) {
+            reload_bridge_diag();
+            show_toast("已写入 bridge_config.lua，重启游戏后生效");
+        } else {
+            show_toast("写入失败：" + err, true);
+        }
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("路径：%s", diag_.config_path.c_str());
+    ImGui::EndChild();
+
+    ImGui::Spacing();
+
+    ImGui::BeginChild("UpdateCard", ImVec2(0, dp(155)), true);
     ImGui::Text("版本与更新");
     ImGui::Separator();
     ImGui::Text("当前版本：v%s    |    仓库：%s", APP_VERSION, draft_.update.repo.c_str());
@@ -1077,7 +1096,7 @@ void DesktopUI::render_settings(const EngineSnapshot& snap, bool& dark_mode_out)
 
     ImGui::Spacing();
 
-    ImGui::BeginChild("AboutCard", ImVec2(0, 0), true);
+    ImGui::BeginChild("AboutCard", ImVec2(0, dp(180)), true);
     ImGui::Text("关于 HD2-DG-LAB（原生 C++20 独立版）");
     ImGui::Separator();
     ImGui::Text("配置文件：%s", wide_to_utf8(engine_.config_path().wstring()).c_str());
@@ -1104,7 +1123,7 @@ bool DesktopUI::render(bool& dark_mode_out) {
     render_top_bar(snap, dark_mode_out);
     ImGui::Spacing();
 
-    float toast_h = (monotonic_now() < toast_until_) ? 34.0f : 0.0f;
+    float toast_h = (monotonic_now() < toast_until_) ? dp(34.0f) : 0.0f;
     ImGui::BeginChild("PageBody", ImVec2(0, -toast_h), false);
     switch (tab_) {
         case Tab::Home: render_home(snap); break;

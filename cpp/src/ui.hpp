@@ -15,8 +15,10 @@ public:
     bool render(bool& dark_mode_out);
 
     void apply_theme(const std::string& mode, bool& dark_mode_out);
+    void set_dpi_scale(float scale) { dpi_scale_ = scale > 0.5f ? scale : 1.0f; }
 
 private:
+    float dp(float v) const { return v * dpi_scale_; }
     enum class Tab {
         Home = 0,
         Device,
@@ -48,6 +50,8 @@ private:
     bool open_quit_modal_ = false;
     std::string applied_theme_;
     bool is_dark_ = false;
+    float dpi_scale_ = 1.0f;
+    float applied_dpi_ = 0.0f;
 
     // Editable config draft
     AppConfig draft_;
