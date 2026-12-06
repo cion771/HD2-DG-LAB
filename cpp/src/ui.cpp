@@ -554,14 +554,14 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
     ImGui::BeginChild("EventRulesCard", ImVec2(0, dp(320)), true);
     ImGui::Text("事件强度规则（含 MDL3 HD2Data 异常状态与倒地）");
     ImGui::Separator();
-    if (ImGui::BeginTable("RulesTbl", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("启用", ImGuiTableColumnFlags_WidthFixed, 44);
-        ImGui::TableSetupColumn("事件");
-        ImGui::TableSetupColumn("基础强度 %");
-        ImGui::TableSetupColumn("波形");
-        ImGui::TableSetupColumn("时长 ms");
-        ImGui::TableSetupColumn("通道");
-        ImGui::TableSetupColumn("冷却 ms");
+    if (ImGui::BeginTable("RulesTbl", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableSetupColumn("启用", ImGuiTableColumnFlags_WidthFixed, dp(56));
+        ImGui::TableSetupColumn("事件", ImGuiTableColumnFlags_WidthStretch, 1.9f);
+        ImGui::TableSetupColumn("基础强度 %", ImGuiTableColumnFlags_WidthStretch, 1.15f);
+        ImGui::TableSetupColumn("波形", ImGuiTableColumnFlags_WidthStretch, 1.25f);
+        ImGui::TableSetupColumn("时长 ms", ImGuiTableColumnFlags_WidthStretch, 1.15f);
+        ImGui::TableSetupColumn("通道", ImGuiTableColumnFlags_WidthStretch, 0.95f);
+        ImGui::TableSetupColumn("冷却 ms", ImGuiTableColumnFlags_WidthStretch, 1.15f);
         ImGui::TableHeadersRow();
 
         static const char* kOrder[] = {"damage", "limb_injury", "status_effect", "downed", "death", "low_health"};

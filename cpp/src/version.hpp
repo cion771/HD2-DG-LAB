@@ -19,7 +19,7 @@
 
 namespace hd2 {
 
-inline constexpr const char* APP_VERSION = "0.9.2-cpp";
+inline constexpr const char* APP_VERSION = "0.9.3-cpp";
 inline constexpr const char* APP_NAME = "HD2-DG-LAB";
 
 inline std::wstring utf8_to_wide(const std::string& s) {
