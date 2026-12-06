@@ -15,7 +15,7 @@ UpdateResult check_github_update(const std::string& repo, const std::string& cur
         return res;
     }
 
-    HINTERNET hSession = WinHttpOpen(L"HD2-DG-LAB-CPP/0.9.6",
+    HINTERNET hSession = WinHttpOpen(L"HD2-DG-LAB-CPP/0.9.7",
                                      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) {

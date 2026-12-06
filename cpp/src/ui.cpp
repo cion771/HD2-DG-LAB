@@ -840,6 +840,17 @@ void DesktopUI::render_bridge() {
         }
         ImGui::SameLine();
     }
+    if (diag_.mdl3.mod_deployed) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.66f, 0.22f, 0.18f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.26f, 0.20f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.56f, 0.16f, 0.13f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+        if (ImGui::Button("撤销部署（移除桥 Mod）")) {
+            open_undeploy_modal_ = true;
+        }
+        ImGui::PopStyleColor(4);
+        ImGui::SameLine();
+    }
     if (ImGui::Button("打开 MDL3 Mods 目录")) {
         std::error_code ec;
         std::filesystem::create_directories(utf8_to_wide(diag_.mdl3.mods_dir), ec);
@@ -1259,6 +1270,34 @@ bool DesktopUI::render(bool& dark_mode_out) {
         ImGui::Separator();
         ImGui::TextColored(toast_err_ ? ImVec4(0.90f, 0.25f, 0.20f, 1.0f) : ImVec4(0.16f, 0.68f, 0.36f, 1.0f),
                            "%s", toast_msg_.c_str());
+    }
+
+    if (open_undeploy_modal_) {
+        ImGui::OpenPopup("确认撤销部署");
+        open_undeploy_modal_ = false;
+    }
+    if (ImGui::BeginPopupModal("确认撤销部署", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("将移除 MDL3 Mods 中的 hd2coyote 目录：\n%s\\hd2coyote\n\n不会删除你的 bridge_config.lua 配置，重启游戏后生效。确认撤销部署吗？",
+                    diag_.mdl3.mods_dir.c_str());
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.18f, 0.14f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+        if (ImGui::Button("确认移除", ImVec2(dp(110), 0))) {
+            std::string err;
+            if (undeploy_mdl3_mod(utf8_to_wide(diag_.mdl3.mods_dir), err)) {
+                reload_bridge_diag();
+                show_toast("已撤销部署（移除了 hd2coyote 桥 Mod），重启游戏后生效");
+            } else {
+                show_toast(err, true);
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine();
+        if (ImGui::Button("取消", ImVec2(dp(90), 0))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
     }
 
     if (open_quit_modal_) {

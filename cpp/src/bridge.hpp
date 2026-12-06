@@ -45,6 +45,7 @@ std::string render_bridge_config(const BridgeConfig& cfg);
 bool write_bridge_config(const std::filesystem::path& bridge_dir, const BridgeConfig& cfg, std::string& err);
 Mdl3Environment detect_mdl3_environment();
 bool deploy_mdl3_mod(const std::filesystem::path& addon_src, const std::filesystem::path& mods_dir, std::string& err);
+bool undeploy_mdl3_mod(const std::filesystem::path& mods_dir, std::string& err);
 BridgeDiagnostics read_bridge_diagnostics(const std::filesystem::path& bridge_dir,
                                           const std::filesystem::path& desktop_log_path);
 

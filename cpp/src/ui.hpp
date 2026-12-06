@@ -51,6 +51,7 @@ private:
     Tab tab_ = Tab::Home;
     bool request_quit_ = false;
     bool open_quit_modal_ = false;
+    bool open_undeploy_modal_ = false;
     std::string applied_theme_;
     bool is_dark_ = false;
     float dpi_scale_ = 1.0f;

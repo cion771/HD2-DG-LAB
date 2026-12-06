@@ -198,6 +198,28 @@ bool deploy_mdl3_mod(const std::filesystem::path& addon_src, const std::filesyst
     return true;
 }
 
+bool undeploy_mdl3_mod(const std::filesystem::path& mods_dir, std::string& err) {
+    std::error_code ec;
+    auto dst = mods_dir / L"hd2coyote";
+    if (!std::filesystem::exists(dst, ec)) {
+        err = "当前未部署 hd2coyote 目录";
+        return false;
+    }
+    // Safety guard: only delete if it looks like our hd2coyote mod directory
+    if (!std::filesystem::exists(dst / L"mod.lua", ec) &&
+        !std::filesystem::exists(dst / L"entry.lua", ec) &&
+        !std::filesystem::exists(dst / L"bridge.lua", ec)) {
+        err = "目标目录不像 hd2coyote 桥目录，已拒绝删除";
+        return false;
+    }
+    std::filesystem::remove_all(dst, ec);
+    if (ec) {
+        err = "撤销部署失败（请先关闭游戏再重试）：" + ec.message();
+        return false;
+    }
+    return true;
+}
+
 BridgeDiagnostics read_bridge_diagnostics(const std::filesystem::path& bridge_dir,
                                           const std::filesystem::path& desktop_log_path) {
     BridgeDiagnostics d;
