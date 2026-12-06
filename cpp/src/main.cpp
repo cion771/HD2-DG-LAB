@@ -307,6 +307,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigDebugHighlightIdConflicts = false;
     io.IniFilename = nullptr; // Don't litter imgui.ini in working directory
     load_chinese_font(io, std::round(17.5f * g_dpiScale));
 

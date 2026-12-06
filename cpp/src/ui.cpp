@@ -23,16 +23,17 @@ void copy_str(char* dst, size_t n, const std::string& src) {
 }
 
 void draw_badge(const char* text, const ImVec4& bg, const ImVec4& fg) {
-    ImGui::PushStyleColor(ImGuiCol_Button, bg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, bg);
-    ImGui::PushStyleColor(ImGuiCol_Text, fg);
     const ImVec2 pad = ImGui::GetStyle().FramePadding;
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, pad.y * 1.6f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(pad.x * 0.9f, pad.y * 0.45f));
-    ImGui::SmallButton(text);
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(4);
+    const float px = pad.x * 0.9f;
+    const float py = pad.y * 0.45f;
+    const ImVec2 tsz = ImGui::CalcTextSize(text);
+    const ImVec2 sz(tsz.x + px * 2.0f, tsz.y + py * 2.0f);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + sz.x, p0.y + sz.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, p1, ImGui::ColorConvertFloat4ToU32(bg), pad.y * 1.6f);
+    dl->AddText(ImVec2(p0.x + px, p0.y + py), ImGui::ColorConvertFloat4ToU32(fg), text);
+    ImGui::Dummy(sz);
 }
 
 void draw_qr_code(const std::string& payload, float size_px) {
@@ -878,6 +879,7 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
         ImGui::TableSetupColumn("状态", ImGuiTableColumnFlags_WidthFixed, dp(90));
         ImGui::TableSetupColumn("详情", ImGuiTableColumnFlags_WidthStretch);
         for (const auto& s : snap.sources) {
+            ImGui::PushID(s.id.c_str());
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             bool en = (s.id == "mdl3")
@@ -885,7 +887,7 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
                    has_item(draft_.sources.enabled, "game_bridge") ||
                    has_item(draft_.sources.enabled, "bridge_file"))
                 : has_item(draft_.sources.enabled, s.id);
-            if (ImGui::Checkbox((s.name + "##" + s.id).c_str(), &en)) {
+            if (ImGui::Checkbox(s.name.c_str(), &en)) {
                 if (s.id == "mdl3") {
                     set_item(draft_.sources.enabled, "game_bridge", false);
                     set_item(draft_.sources.enabled, "bridge_file", false);
@@ -899,6 +901,7 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s（收包 %llu）", s.detail.c_str(), (unsigned long long)s.packets);
+            ImGui::PopID();
         }
         ImGui::EndTable();
     }
