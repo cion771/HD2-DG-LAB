@@ -875,8 +875,8 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
     ImGui::Text("事件源管理");
     ImGui::Separator();
     if (ImGui::BeginTable("SourcesTbl", 3, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("事件源", ImGuiTableColumnFlags_WidthFixed, dp(210));
-        ImGui::TableSetupColumn("状态", ImGuiTableColumnFlags_WidthFixed, dp(90));
+        ImGui::TableSetupColumn("事件源", ImGuiTableColumnFlags_WidthFixed, dp(190));
+        ImGui::TableSetupColumn("状态", ImGuiTableColumnFlags_WidthFixed, dp(115));
         ImGui::TableSetupColumn("详情", ImGuiTableColumnFlags_WidthStretch);
         for (const auto& s : snap.sources) {
             ImGui::PushID(s.id.c_str());
@@ -895,8 +895,10 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
                 set_item(draft_.sources.enabled, s.id, en);
             }
             ImGui::TableNextColumn();
-            draw_badge(s.receiving ? "接收中" : (s.running ? "监听中" : "未运行"),
-                       s.receiving ? ImVec4(0.14f, 0.58f, 0.28f, 1.0f) : ImVec4(0.32f, 0.35f, 0.40f, 1.0f),
+            bool live_waiting = !s.running && s.detail.find("已在线") != std::string::npos;
+            draw_badge(s.receiving ? "接收中" : (s.running ? "监听中" : (live_waiting ? "桥在线·待检测" : "未启动检测")),
+                       s.receiving ? ImVec4(0.14f, 0.58f, 0.28f, 1.0f)
+                                   : (live_waiting ? ImVec4(0.76f, 0.48f, 0.08f, 1.0f) : ImVec4(0.32f, 0.35f, 0.40f, 1.0f)),
                        ImVec4(1, 1, 1, 1));
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
@@ -909,6 +911,19 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
     if (ImGui::Button("保存事件源配置")) {
         engine_.save_config(draft_, true);
         show_toast("事件源配置已保存，已停止旧检测（需重新启动与武装）");
+    }
+    ImGui::SameLine();
+    if (!snap.detecting) {
+        if (ImGui::Button("开始检测")) {
+            std::string err;
+            if (engine_.start_detection(err)) show_toast("已开始检测（仍保持当前武装状态）");
+            else show_toast("启动失败：" + err, true);
+        }
+    } else {
+        if (ImGui::Button("停止检测")) {
+            engine_.stop_all("用户停止检测");
+            show_toast("已停止检测并解除武装");
+        }
     }
     ImGui::EndChild();
 

@@ -98,8 +98,26 @@ std::vector<SourceStatus> SourceManager::statuses(const AppConfig& cfg) const {
             st.packets = it->second.packets;
             st.detail = it->second.detail;
             st.receiving = st.running && st.last_rx > 0.0 && (now - st.last_rx) <= cfg.hook.timeout_s;
-        } else {
-            st.detail = st.enabled ? "未启动检测" : "未启用";
+        }
+        if (!st.running) {
+            bool bridge_file_live = false;
+            if (std::string(m.id) == "mdl3") {
+                std::error_code ec;
+                auto p = bridge_dir_ / L"bridge_state.json";
+                if (std::filesystem::exists(p, ec)) {
+                    auto ft = std::filesystem::last_write_time(p, ec);
+                    if (!ec) {
+                        auto age = std::chrono::duration_cast<std::chrono::seconds>(
+                            std::filesystem::file_time_type::clock::now() - ft).count();
+                        if (age >= -5 && age <= 5) bridge_file_live = true;
+                    }
+                }
+            }
+            if (bridge_file_live) {
+                st.detail = "游戏桥已在线（bridge_state.json 实时更新中），请点击「开始检测」";
+            } else {
+                st.detail = st.enabled ? "未启动检测（请在概览页或下方点击「开始检测」）" : "未启用";
+            }
         }
         out.push_back(std::move(st));
     }

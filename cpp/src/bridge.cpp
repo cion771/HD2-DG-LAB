@@ -211,9 +211,15 @@ BridgeDiagnostics read_bridge_diagnostics(const std::filesystem::path& bridge_di
         d.parsed = parse_bridge_config(d.config_text);
     }
     d.mdl3 = detect_mdl3_environment();
-    d.status_text = read_text_file(bridge_dir / L"STATUS");
+    auto status_new = bridge_dir / L"hd2_coyote_status.txt";
+    d.status_text = std::filesystem::exists(status_new, ec)
+        ? read_text_file(status_new)
+        : read_text_file(bridge_dir / L"STATUS");
     d.bridge_state_preview = read_text_file(bridge_dir / L"bridge_state.json");
-    d.log_tail = tail_lines(bridge_dir / L"bridge.log", 60);
+    auto log_new = bridge_dir / L"hd2_coyote_bridge.log";
+    d.log_tail = std::filesystem::exists(log_new, ec)
+        ? tail_lines(log_new, 60)
+        : tail_lines(bridge_dir / L"bridge.log", 60);
     auto recon_new = bridge_dir / L"recon_report.txt";
     d.recon_tail = std::filesystem::exists(recon_new, ec)
         ? tail_lines(recon_new, 60)
