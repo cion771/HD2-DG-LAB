@@ -16,23 +16,23 @@ public:
     explicit DesktopUI(ControllerEngine& engine);
     ~DesktopUI();
 
-    // Returns true while the app should keep running; false when user confirms shutdown.
-    bool render(bool& dark_mode_out);
+    void render(bool& dark_mode_out);
 
     void apply_theme(const std::string& mode, bool& dark_mode_out);
     void set_dpi_scale(float scale) { dpi_scale_ = scale > 0.5f ? scale : 1.0f; }
+    void set_fonts(void* regular_font, void* hero_font) {
+        font_regular_ = regular_font;
+        font_hero_ = hero_font;
+    }
 
 private:
     float dp(float v) const { return v * dpi_scale_; }
     enum class Tab {
-        Home = 0,
+        Overview = 0,
         Device,
         Rules,
-        Waves,
-        Bridge,
         Sources,
-        Diagnostics,
-        Settings
+        System
     };
 
     void show_toast(const std::string& msg, bool is_error = false);
@@ -46,34 +46,53 @@ private:
         engine_.save_config(live, restart_needed);
     }
 
-    void render_top_bar(const EngineSnapshot& snap, bool& dark_mode_out);
-    void render_home(const EngineSnapshot& snap);
+    void render_top_bar(const EngineSnapshot& snap);
+    void render_sidebar();
+    void render_overview(const EngineSnapshot& snap);
     void render_device(const EngineSnapshot& snap);
     void render_rules(const EngineSnapshot& snap);
-    void render_waves(const EngineSnapshot& snap);
-    void render_bridge();
+    void render_rules_base();
+    void render_rules_ramp();
+    void render_rules_waves();
     void render_sources(const EngineSnapshot& snap);
-    void render_diagnostics(const EngineSnapshot& snap);
-    void render_settings(const EngineSnapshot& snap, bool& dark_mode_out);
+    void render_sources_list(const EngineSnapshot& snap);
+    void render_sources_bridge();
+    void render_sources_vision();
+    void render_system(const EngineSnapshot& snap, bool& dark_mode_out);
+    void render_system_diag(const EngineSnapshot& snap);
+    void render_system_settings(const EngineSnapshot& snap, bool& dark_mode_out);
 
     ControllerEngine& engine_;
-    Tab tab_ = Tab::Home;
-    bool request_quit_ = false;
-    bool open_quit_modal_ = false;
+    Tab tab_ = Tab::Overview;
+    int rules_subtab_ = 0;    // 0=强度, 1=累积, 2=波形
+    int sources_subtab_ = 0;  // 0=事件源, 1=游戏桥, 2=血条
+    int system_subtab_ = 0;   // 0=诊断, 1=设置
+    int diag_log_idx_ = 0;    // 0=事件, 1=桥日志, 2=桌面日志, 3=bridge_state.json
+
+    void* font_regular_ = nullptr;
+    void* font_hero_ = nullptr;
+
+    bool open_arm_modal_ = false;
+    bool open_test_modal_ = false;
     bool open_undeploy_modal_ = false;
+    bool show_advanced_rules_ = false;
+    float pending_test_pct_ = 5.0f;
+    float pending_test_ms_ = 500.0f;
+    std::string pending_test_wave_ = "pinch";
+
     std::string applied_theme_;
-    bool is_dark_ = false;
-    bool cached_sys_dark_ = false;
+    bool is_dark_ = true;
+    bool cached_sys_dark_ = true;
     double cached_sys_dark_t_ = -100.0;
     float dpi_scale_ = 1.0f;
     float applied_dpi_ = 0.0f;
+    float scope_phase_ = 0.0f;
 
     // Editable config draft
     AppConfig draft_;
-    bool status_rules_expanded_ = false;
+    bool status_rules_expanded_ = true;
 
     // Device page state
-    bool show_qr_ = true;
     float test_pct_ = 5.0f;
     float test_ms_ = 700.0f;
     char dev_host_[64]{};
@@ -95,6 +114,7 @@ private:
 
     // Sources page state
     int inject_kind_idx_ = 0;
+    int inject_effect_idx_ = 0;
     float inject_val_ = 20.0f;
     int vision_box_[4] = {100, 900, 300, 24};
     float vision_bright_ = 165.0f;

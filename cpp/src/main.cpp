@@ -144,26 +144,61 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-void load_chinese_font(ImGuiIO& io, float size_px) {
+struct LoadedFonts {
+    ImFont* regular = nullptr;
+    ImFont* hero = nullptr;
+};
+
+LoadedFonts load_chinese_fonts(ImGuiIO& io, float base_px) {
+    LoadedFonts out;
     wchar_t win_dir[MAX_PATH]{};
     GetWindowsDirectoryW(win_dir, MAX_PATH);
     std::filesystem::path fonts_dir = std::filesystem::path(win_dir) / L"Fonts";
     const wchar_t* candidates[] = {L"msyh.ttc", L"msyh.ttf", L"simhei.ttf", L"simsun.ttc"};
-    ImFontConfig cfg;
-    cfg.OversampleH = 2;
-    cfg.OversampleV = 2;
-    cfg.PixelSnapH = true;
+
+    // Keep glyph ranges static so pointers remain valid until ImGui_ImplDX11_CreateFontsTexture() builds the atlas.
+    static ImVector<ImWchar> zh_ranges;
+    if (zh_ranges.empty()) {
+        ImFontGlyphRangesBuilder builder;
+        builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+        builder.AddText(
+            "—–·•…✓✗●○▲▼■□→←↑↓±×÷°"
+            "绝地潜兵郊狼脉冲波形通道强度上限基准陡峭衰减冷却持续时长"
+            "流血着火腐蚀毒气触电辐射躯干左臂右臂左腿右腿头部阵亡复活"
+            "解除锁定急停暂停恢复热键模拟离线在线桥接部署卸载校验扫描"
+            "二维码连接状态总览设备规则数据来源系统设置高级参数日志简洁"
+            "基于撤销移除跟随不限待机运行已武装静音试打全开关失焦框选采样诊断仓库发布页"
+        );
+        builder.BuildRanges(&zh_ranges);
+    }
+    static const ImWchar kAsciiNumRanges[] = { 0x0020, 0x007E, 0 };
+
+    ImFontConfig cfg_regular;
+    cfg_regular.OversampleH = 2;
+    cfg_regular.OversampleV = 1;
+    cfg_regular.PixelSnapH = true;
+
+    ImFontConfig cfg_hero;
+    cfg_hero.OversampleH = 1;
+    cfg_hero.OversampleV = 1;
+    cfg_hero.PixelSnapH = true;
+
     for (const wchar_t* name : candidates) {
         auto p = fonts_dir / name;
         std::error_code ec;
         if (std::filesystem::exists(p, ec)) {
             std::string utf8_path = hd2::wide_to_utf8(p.wstring());
-            ImFont* f = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), size_px, &cfg,
-                                                     io.Fonts->GetGlyphRangesChineseFull());
-            if (f) return;
+            out.regular = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), base_px, &cfg_regular,
+                                                       zh_ranges.Data);
+            if (out.regular) {
+                out.hero = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), std::round(base_px * 2.15f), &cfg_hero,
+                                                        kAsciiNumRanges);
+                return out;
+            }
         }
     }
-    io.Fonts->AddFontDefault();
+    out.regular = io.Fonts->AddFontDefault();
+    return out;
 }
 
 int run_smoke_test(const std::filesystem::path& data_dir, const std::filesystem::path& bridge_dir) {
@@ -441,7 +476,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigDebugHighlightIdConflicts = false;
     io.IniFilename = nullptr; // Don't litter imgui.ini in working directory
-    load_chinese_font(io, std::round(17.5f * g_dpiScale));
+    auto fonts = load_chinese_fonts(io, std::round(16.0f * g_dpiScale));
+    ui.set_fonts(fonts.regular, fonts.hero);
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
@@ -481,9 +517,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         ImGui::NewFrame();
 
         ui.set_dpi_scale(g_dpiScale);
-        if (!ui.render(dark_mode)) {
-            running = false;
-        }
+        ui.render(dark_mode);
         if (dark_mode != prev_dark) {
             prev_dark = dark_mode;
             set_dark_titlebar(hwnd, dark_mode);
@@ -491,9 +525,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
         ImGui::Render();
         const float clear_col[4] = {
-            dark_mode ? 0.082f : 0.965f,
-            dark_mode ? 0.090f : 0.965f,
-            dark_mode ? 0.102f : 0.957f,
+            dark_mode ? 0.031f : 0.976f,
+            dark_mode ? 0.035f : 0.976f,
+            dark_mode ? 0.039f : 0.973f,
             1.0f
         };
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);

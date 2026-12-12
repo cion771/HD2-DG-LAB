@@ -75,6 +75,8 @@ std::vector<Action> RuleEngine::actions(const Event& ev, double now) {
             return {make_action("limb_injury", r, pct, r.duration_ms, now)};
         }
         case EventKind::StatusEffect: {
+            // Master switch for all abnormal status effects
+            if (!get_rule("status_effect").enabled) return {};
             std::string rule_key = "status_effect";
             if (!ev.effect_label.empty()) {
                 std::string specific = "status_effect." + ev.effect_label;
