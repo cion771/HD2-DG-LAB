@@ -2,7 +2,7 @@
 
 **《绝地潜兵 2》× 郊狼 DG-LAB：将游戏内受伤、异常状态、倒地、肢体损伤与阵亡转换为实时设备反馈。**
 
-自 **v0.9.0** 起，项目采用**纯原生 C++20 独立单文件桌面端**（Win32 + DirectX 11 + Dear ImGui，约 2.7 MB，无需 Python、Rust、WebView2 或任何第三方 DLL），游戏内后端基于 **[MDL3 3.0.0-dev.47+ & HD2 Data Hub 0.6.0](https://github.com/Zer0TheObserver/MDL3-preview)** 的官方只读 `HD2Data` 接口重写，无需硬编码内存偏移，不再依赖已失效的 Bingus Shared Loader。
+自 **v0.9.0** 起，项目采用**纯原生 C++20 独立单文件桌面端**（Win32 + DirectX 11 + Dear ImGui，约 2.7 MB，无需 Python、Rust、WebView2 或任何第三方 DLL），游戏内后端基于 **[MDL3 3.0.0-dev.70 & HD2 Data Hub 0.7.5](https://github.com/Zer0TheObserver/MDL3-preview)**（向下兼容 `dev.47+` / `0.6.0+`）的官方只读 `HD2Data` 接口重写，无需硬编码内存偏移，不再依赖已失效的 Bingus Shared Loader。
 
 [下载最新版 Release](https://github.com/cion771/HD2-DG-LAB/releases/latest) · [快速开始](#快速开始) · [安装 MDL3 游戏内桥](#安装-mdl3-游戏内桥) · [事件与安全限幅](#事件与安全限幅) · [从源码构建](#从源码构建) · [常见问题](#常见问题) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/cion771/HD2-DG-LAB/issues)
 
@@ -18,7 +18,7 @@
 | 模块 | 说明 |
 | --- | --- |
 | **原生 C++20 桌面端** | 单文件 EXE（2.7 MB），仅依赖 Windows 10/11 系统 DLL；支持 DPI 感知、系统深浅色标题栏同步、单实例互斥锁与 8 个完整功能页 |
-| **MDL3 + HD2Data 后端** | 优先读取官方只读 `HD2Data`（`player`、`buffs`、`entity_damaged`/`entity_died`），无需内存偏移；支持延迟自动挂载与回退兼容 |
+| **MDL3 + HD2Data 后端** | 优先读取官方只读 `HD2Data`（`player`、`buffs`、`zones`、`entity_damaged`/`entity_zone_damaged`/`entity_died`，并在 0.6.5+ 启用 30 Hz `buffs` 刷新率），无需内存偏移；支持延迟自动挂载与回退兼容 |
 | **丰富的游戏事件** | 受伤（固定窗口合并）、异常状态（流血/燃烧/腐蚀/毒气/触电/辐射）、倒地（`downed`）、肢体损伤、阵亡、低血量（默认关闭） |
 | **双传输自动适配** | 默认同时监听 `bridge_state.json`（MDL3 无 FFI 默认出口）与 UDP `127.0.0.1:47777`，严格保持「心跳不续命」安全不变量 |
 | **内置 DG-LAB 服务端** | 纯 C++ RFC 6455 WebSocket 服务端 + 矢量二维码渲染，支持真实郊狼 3.0（Socket v3）与 Mock 模拟设备 |
@@ -31,7 +31,7 @@
 ## 工作原理
 
 ```text
-《绝地潜兵 2》+ MDL3 3.0.0-dev.47 + HD2 Data Hub 0.6.0（HD2Data 只读接口）
+《绝地潜兵 2》+ MDL3 3.0.0-dev.70 + HD2 Data Hub 0.7.5（HD2Data 只读接口）
         │
         │  %LOCALAPPDATA%\hd2coyote\bridge_state.json（默认无 FFI 出口）
         │  或 UDP 127.0.0.1:47777
@@ -57,7 +57,7 @@ DG-LAB App ── 蓝牙 ── 郊狼 Coyote 3.0
 
 ### 2. 安装 MDL3 游戏内桥
 
-前置依赖：**[MDL3 3.0.0-dev.47+（含 HD2 Data Hub 0.6.0）](https://github.com/Zer0TheObserver/MDL3-preview)**。请先按 MDL3 官方说明安装并确认游戏内按 `ESC` 可看到 **MDL3 设置**（如曾装过旧版 Bingus Shared Loader，请先卸载/禁用）。
+前置依赖：**[MDL3 3.0.0-dev.70+（含 HD2 Data Hub 0.7.5）](https://github.com/Zer0TheObserver/MDL3-preview)**（向下兼容 `dev.47+` / `0.6.0+`，但真实肢体部位检测需 `Data Hub 0.7.0+`）。请先按 MDL3 官方说明安装并确认游戏内按 `ESC` 可看到 **MDL3 设置**（如曾装过旧版 Bingus Shared Loader，请先卸载/禁用）。
 
 以下两种安装方式**任选其一**：
 
@@ -185,7 +185,7 @@ py -3 -m unittest tests.test_version tests.test_bridge_file_source -v
 
 ## 致谢与许可
 
-- **[Zer0TheObserver / MDL3-preview](https://github.com/Zer0TheObserver/MDL3-preview)**：MDL3 3.0.0-dev.47 加载器与 HD2 Data Hub 0.6.0（`HD2Data` 只读接口）。本项目仅按其公开接口对接，不分发也不内嵌其二进制组件。
+- **[Zer0TheObserver / MDL3-preview](https://github.com/Zer0TheObserver/MDL3-preview)**：MDL3 3.0.0-dev.70 加载器与 HD2 Data Hub 0.7.5（`HD2Data` 只读接口）。本项目仅按其公开接口对接，不分发也不内嵌其二进制组件。
 - **[DG-LAB 官方开源协议](https://github.com/DG-LAB-OPENSOURCE/DG-LAB-OPENSOURCE)**：郊狼 Socket 控制协议规范。
 - **[Dear ImGui](https://github.com/ocornut/imgui)**、[nlohmann/json](https://github.com/nlohmann/json)、[QR-Code-generator](https://github.com/nayuki/QR-Code-generator)：C++ 桌面端界面、JSON 与二维码依赖（完整署名见 [THIRD_PARTY.md](THIRD_PARTY.md)）。
 - **[YingXIAmour / DG-Lab-Punishment](https://github.com/YingXIAmour/DG-Lab-Punishment)** & **[LYQBING / DG-Lab-Game-Controller](https://github.com/LYQBING/DG-Lab-Game-Controller)**：信息层次、波形库与分层安全控制思路参考。

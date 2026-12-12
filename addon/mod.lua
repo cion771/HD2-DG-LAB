@@ -1,5 +1,5 @@
--- HD2-Coyote 游戏内桥 · MDL3 3.0.0-dev.47+ 实时 mod 入口（优先使用 HD2 Data Hub）
--- 前置：MDL3 3.0.0-dev.47+（含 HD2 Data Hub 0.6.0）—— 不再需要 Bingus Shared Loader。
+-- HD2-Coyote 游戏内桥 · MDL3 3.0.0-dev.47+ / dev.70+ 实时 mod 入口（优先使用 HD2 Data Hub）
+-- 前置：MDL3 3.0.0-dev.47+（推荐 dev.70+ & HD2 Data Hub 0.7.5，支持真实肢体部位与高频状态采样）—— 不再需要 Bingus Shared Loader。
 -- 装法 A（推荐）：整个文件夹放进 C:\ProgramData\MDL\Helldivers2\Mods\hd2coyote\
 --                 （旧版 %LOCALAPPDATA%\MDL\Helldivers2\Mods\hd2coyote\ 仍兼容）
 -- 装法 B：Arsenal / HD2MM 导入 addon 包（走 entry.lua 那条路）

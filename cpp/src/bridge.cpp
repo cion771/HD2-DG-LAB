@@ -78,7 +78,7 @@ BridgeConfig parse_bridge_config(const std::string& text) {
 
 std::string render_bridge_config(const BridgeConfig& cfg) {
     std::ostringstream oss;
-    oss << "-- 由 hd2-coyote C++ 桌面端生成（适配 MDL3 3.0.0-dev.47 + HD2 Data Hub 0.6.0）\n"
+    oss << "-- 由 hd2-coyote C++ 桌面端生成（适配 MDL3 3.0.0-dev.70 + HD2 Data Hub 0.7.5，兼容 dev.47+）\n"
         << "-- source: auto（优先 HD2Data）/ hd2data / direct\n"
         << "-- transport: auto（MDL3 无 FFI 时自动走 bridge_state.json）/ file / udp\n"
         << "-- mode: safe（只写日志）/ net（+心跳）/ recon（一次性体检）/ live（实时上报）\n"

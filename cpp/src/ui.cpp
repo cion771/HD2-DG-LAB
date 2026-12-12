@@ -810,9 +810,9 @@ void DesktopUI::render_waves(const EngineSnapshot&) {
 void DesktopUI::render_bridge() {
     ImGui::BeginChild("BridgeScroll", ImVec2(0, 0), false);
 
-    // MDL3 3.0.0-dev.47 + HD2 Data Hub status & deployment card
+    // MDL3 3.0.0-dev.70 + HD2 Data Hub status & deployment card
     ImGui::BeginChild("Mdl3Card", ImVec2(0, dp(180)), true);
-    ImGui::Text("MDL3 3.0.0-dev.47 + HD2 Data Hub 0.6.0");
+    ImGui::Text("MDL3 3.0.0-dev.70 + HD2 Data Hub 0.7.5");
     ImGui::SameLine();
     draw_badge(diag_.mdl3.mdl3_installed ? "已检测到 MDL3" : "未检测到 MDL3",
                diag_.mdl3.mdl3_installed ? ImVec4(0.14f, 0.58f, 0.28f, 1.0f) : ImVec4(0.75f, 0.45f, 0.08f, 1.0f),
@@ -1232,7 +1232,7 @@ void DesktopUI::render_settings(const EngineSnapshot& snap, bool& dark_mode_out)
     ImGui::Text("数据目录：%s", wide_to_utf8(engine_.data_dir().wstring()).c_str());
     ImGui::Text("桥接目录：%s", wide_to_utf8(engine_.bridge_dir().wstring()).c_str());
     ImGui::Spacing();
-    ImGui::TextWrapped("纯 C++20 + Win32 + DirectX 11 + Dear ImGui 实现，深度适配 MDL3 3.0.0-dev.47 与 HD2 Data Hub 0.6.0（只读 HD2Data 接口 + bridge_state.json / UDP 双传输），内置 RFC 6455 WebSocket 服务端、二维码矢量生成与安全引擎，无需 Python、Rust、BSL 或 WebView2。");
+    ImGui::TextWrapped("纯 C++20 + Win32 + DirectX 11 + Dear ImGui 实现，深度适配 MDL3 3.0.0-dev.70 与 HD2 Data Hub 0.7.5（只读 HD2Data 接口、部位毁伤与 30Hz 状态采样 + bridge_state.json / UDP 双传输），内置 RFC 6455 WebSocket 服务端、二维码矢量生成与安全引擎，无需 Python、Rust、BSL 或 WebView2。");
     ImGui::EndChild();
 
     ImGui::EndChild();

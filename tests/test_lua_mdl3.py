@@ -115,7 +115,7 @@ function load_module(dir, rel, env)
     local f = assert(io.open(dir .. '/' .. rel .. '.lua', 'rb'))
     local src = f:read('*a'); f:close()
     local chunk = assert(loadstring(src, '@' .. rel))
-    return chunk(env)()
+    return chunk()(env)
 end
 """
 
@@ -297,6 +297,141 @@ class TestMdl3Bridge(unittest.TestCase):
         self.assertEqual(packet["limbs"], [1, 1, 0, 0, 0, 0])
         self.assertIs(packet["dead"], False)
         self.assertEqual(packet["note"], 'a"b')
+
+    def test_hd2data_v075_zones_events_and_buffs_rate(self) -> None:
+        """HD2 Data Hub 0.7.5：D.zones 肢体映射、entity_zone_damaged 瞬时断肢与 D.set_rate('buffs', 30)。"""
+        self.rt.execute(r"""
+            RATE_CALLS = {}
+            EVENT_CBS = {}
+            UNSUB_COUNT = 0
+            ZONES_CALLS = 0
+            CURRENT_ENTITY = 101
+            HUB_READY = true
+            CURRENT_ZONES = {
+                { index = 0, name = 'head', health = 85, max = 85, destroyed = false },
+                { index = 1, name = 'torso', health = 0, max = 60, destroyed = true },
+                { index = 2, name = 'left_arm', health = 0, max = 35, destroyed = false },
+                { index = 3, name = 'zone_deadbeef', health = 0, max = 35, destroyed = true },
+                { index = 4, name = 'cape', health = 0, max = 10, destroyed = true },
+                { index = 5, name = 'right_leg', health = 0, max = 45, destroyed = true },
+            }
+            _G.HD2Data = {
+                version = '0.7.5',
+                ready = function() return HUB_READY end,
+                state = function() return HUB_READY and 'ready' or 'linking', nil end,
+                build = function() return { build = '2026-12-11', status = 'supported' } end,
+                mission = function() return { in_mission = true, epoch = 1, now = NOW } end,
+                events = function()
+                    return { 'mission_started', 'entity_damaged', 'entity_zone_damaged', 'entity_died' }
+                end,
+                on = function(name, cb, opts)
+                    EVENT_CBS[name] = cb
+                    return { unsubscribe = function() UNSUB_COUNT = UNSUB_COUNT + 1; EVENT_CBS[name] = nil end }
+                end,
+                set_rate = function(feature, hz, owner)
+                    RATE_CALLS[#RATE_CALLS + 1] = { feature = feature, hz = hz, owner = owner }
+                    return true
+                end,
+                player = function()
+                    return { entity = CURRENT_ENTITY, health = 72, health_max = 100, life = 'alive', alive = true }
+                end,
+                buffs = function()
+                    return { players = { { is_local = true, effects = { { label = 'bleed' }, { label = 'fire' } } } } }
+                end,
+                zones = function(entity_id)
+                    ZONES_CALLS = ZONES_CALLS + 1
+                    -- 模拟首帧租约返回 nil
+                    if ZONES_CALLS == 1 then return nil end
+                    if entity_id == CURRENT_ENTITY then return CURRENT_ZONES end
+                    return nil
+                end,
+            }
+            SRC = load_module(ADDON_DIR, 'sources/hd2data', { NAME = 'mods/hd2coyote/hd2_coyote' })
+            SRC.setup()
+        """)
+        ok = self.rt.eval("SRC.available()")
+        self.assertTrue(ok)
+
+        # 首帧：D.zones 返回 nil，但 D.set_rate('buffs', 30) 应已生效
+        self.rt.execute("ST1 = SRC.read_state()")
+        self.assertEqual(self.rt.eval("ST1.hp"), 72)
+        self.assertEqual([self.rt.eval(f"ST1.limbs[{i}]") for i in range(1, 7)], [0, 0, 0, 0, 0, 0])
+        self.assertEqual(self.rt.eval("ST1.bleeding"), 1)
+        self.assertEqual(self.rt.eval("#RATE_CALLS"), 1)
+        self.assertEqual(self.rt.eval("RATE_CALLS[1].feature"), "buffs")
+        self.assertEqual(self.rt.eval("RATE_CALLS[1].hz"), 30)
+
+        # 第二帧：读取 D.zones：torso(2)=1, left_arm(3) destroyed=false 应为 0,
+        # zone_deadbeef(idx 3 -> slot 4)=1, cape(非肢体名)=忽略, right_leg(6)=1
+        self.rt.execute("ST2 = SRC.read_state()")
+        self.assertEqual([self.rt.eval(f"ST2.limbs[{i}]") for i in range(1, 7)], [0, 1, 0, 1, 0, 1])
+        self.assertEqual(self.rt.eval("#RATE_CALLS"), 1, "buffs 刷新率不应每帧重复设置")
+        self.assertIn("zones", self.rt.eval("SRC.describe()"))
+        self.assertIn("buffs@30Hz", self.rt.eval("SRC.describe()"))
+
+        # 瞬时 entity_zone_damaged：左腿打断后立刻打针恢复，下一次 read_state 仍应捕获到 slot 5
+        self.rt.execute(r"""
+            CURRENT_ZONES = {}
+            EVENT_CBS.entity_zone_damaged({
+                avatar = true,
+                entity_id = 101,
+                zones = { { index = 4, name = 'left_leg', destroyed = true } },
+            })
+            ST3 = SRC.read_state()
+        """)
+        self.assertEqual([self.rt.eval(f"ST3.limbs[{i}]") for i in range(1, 7)], [0, 0, 0, 0, 1, 0])
+
+        # 换新化身（增援重生）时，旧化身的待消费断肢事件应被清空
+        self.rt.execute(r"""
+            EVENT_CBS.entity_damaged({
+                avatar = true,
+                entity_id = 101,
+                damage = 25,
+                zones = { { index = 0, name = 'head', destroyed = true } },
+            })
+            CURRENT_ENTITY = 202
+            ST4 = SRC.read_state()
+        """)
+        self.assertEqual([self.rt.eval(f"ST4.limbs[{i}]") for i in range(1, 7)], [0, 0, 0, 0, 0, 0])
+
+        # shutdown 时应退订事件并撤销 buffs 刷新率（hz = nil）
+        self.rt.execute("SRC.shutdown()")
+        self.assertEqual(self.rt.eval("#RATE_CALLS"), 2)
+        self.assertEqual(self.rt.eval("RATE_CALLS[2].feature"), "buffs")
+        self.assertIsNone(self.rt.eval("RATE_CALLS[2].hz"))
+        self.assertGreaterEqual(self.rt.eval("UNSUB_COUNT"), 4)
+
+    def test_hd2data_v060_backward_compat(self) -> None:
+        """HD2 Data Hub 0.6.0（无 D.zones / D.set_rate / entity_zone_damaged）应平滑降级。"""
+        self.rt.execute(r"""
+            SUBSCRIBED_EVENTS = {}
+            _G.HD2Data = {
+                version = '0.6.0',
+                ready = function() return true end,
+                state = function() return 'ready', nil end,
+                build = function() return { build = '2026-11-10', status = 'supported' } end,
+                mission = function() return { in_mission = true, epoch = 1, now = NOW } end,
+                events = function() return { 'mission_started', 'entity_damaged', 'entity_died' } end,
+                on = function(name, cb, opts)
+                    SUBSCRIBED_EVENTS[name] = true
+                    return { unsubscribe = function() end }
+                end,
+                player = function()
+                    return { entity = 77, health = 90, health_max = 100, life = 'alive', alive = true }
+                end,
+                buffs = function()
+                    return { players = { { is_local = true, effects = {} } } }
+                end,
+            }
+            SRC60 = load_module(ADDON_DIR, 'sources/hd2data', { NAME = 'mods/hd2coyote/hd2_coyote' })
+            SRC60.setup()
+        """)
+        self.assertTrue(self.rt.eval("SRC60.available()"))
+        self.rt.execute("ST60 = SRC60.read_state()")
+        self.assertEqual(self.rt.eval("ST60.hp"), 90)
+        self.assertEqual([self.rt.eval(f"ST60.limbs[{i}]") for i in range(1, 7)], [0, 0, 0, 0, 0, 0])
+        self.assertFalse(bool(self.rt.eval("SUBSCRIBED_EVENTS.entity_zone_damaged")))
+        self.rt.execute("SRC60.shutdown()")
 
 
 if __name__ == "__main__":
