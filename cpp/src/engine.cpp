@@ -360,7 +360,10 @@ bool ControllerEngine::inject_event(const std::string& kind, double value, std::
         ev.bleeding = value >= 50.0;
     } else if (kind == "status_effect") {
         ev.kind = EventKind::StatusEffect;
-        ev.effect_label = (value >= 60.0) ? "fire" : ((value >= 30.0) ? "electric" : "bleed");
+        if (value >= 75.0) ev.effect_label = "fire";
+        else if (value >= 50.0) ev.effect_label = "electric";
+        else if (value >= 25.0) ev.effect_label = "toxic_gas";
+        else ev.effect_label = "bleed";
     } else if (kind == "downed") {
         ev.kind = EventKind::Downed;
     } else if (kind == "death") {

@@ -66,7 +66,13 @@ double PunishmentRamp::bonus() const {
 
 bool PunishmentRamp::applies_to(const std::string& rule_name) const {
     if (!cfg_.enabled || rule_name.empty()) return false;
-    return std::find(cfg_.apply_to.begin(), cfg_.apply_to.end(), rule_name) != cfg_.apply_to.end();
+    if (std::find(cfg_.apply_to.begin(), cfg_.apply_to.end(), rule_name) != cfg_.apply_to.end()) {
+        return true;
+    }
+    if (rule_name.rfind("status_effect.", 0) == 0) {
+        return std::find(cfg_.apply_to.begin(), cfg_.apply_to.end(), "status_effect") != cfg_.apply_to.end();
+    }
+    return false;
 }
 
 double PunishmentRamp::bonus_for(const std::string& rule_name) const {

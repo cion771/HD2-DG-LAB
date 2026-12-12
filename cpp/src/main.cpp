@@ -196,13 +196,13 @@ int run_smoke_test(const std::filesystem::path& data_dir, const std::filesystem:
         if (!sg.armed() || sg.session_seconds() != 0.0) return 38;
     }
 
-    // Verify PunishmentRamp::bonus_for respects apply_to
+    // Verify PunishmentRamp::bonus_for respects apply_to (including status_effect.<label>)
     {
         hd2::RampConfig rc;
         rc.enabled = true;
         rc.per_event = 5.0;
         rc.ceiling_pct = 20.0;
-        rc.apply_to = {"damage", "limb_injury"};
+        rc.apply_to = {"damage", "limb_injury", "status_effect"};
         hd2::PunishmentRamp ramp(rc);
         hd2::Event ev;
         ev.kind = hd2::EventKind::Damage;
@@ -210,6 +210,45 @@ int run_smoke_test(const std::filesystem::path& data_dir, const std::filesystem:
         ramp.on_event(ev, 10.0);
         if (ramp.bonus_for("damage") < 4.9) return 39;
         if (ramp.bonus_for("death") != 0.0) return 40;
+        if (ramp.bonus_for("status_effect.fire") < 4.9) return 43;
+    }
+
+    // Verify per-status rules (toxic_gas / fire / electric) + fallback + explicit disable
+    {
+        hd2::AppConfig scfg;
+        scfg.rules["status_effect.toxic_gas"].base_pct = 15.0;
+        scfg.rules["status_effect.toxic_gas"].wave = "breath";
+        scfg.rules["status_effect.fire"].base_pct = 28.0;
+        scfg.rules["status_effect.fire"].wave = "sting";
+        scfg.rules["status_effect.electric"].enabled = false;
+        hd2::RuleEngine re(scfg);
+
+        hd2::Event gas_ev;
+        gas_ev.kind = hd2::EventKind::StatusEffect;
+        gas_ev.effect_label = "toxic_gas";
+        auto gas_acts = re.actions(gas_ev, 10.0);
+        if (gas_acts.size() != 1 || gas_acts[0].name != "status_effect.toxic_gas" ||
+            std::abs(gas_acts[0].pct - 15.0) > 0.01) return 44;
+
+        hd2::Event fire_ev;
+        fire_ev.kind = hd2::EventKind::StatusEffect;
+        fire_ev.effect_label = "fire";
+        auto fire_acts = re.actions(fire_ev, 10.0);
+        if (fire_acts.size() != 1 || fire_acts[0].name != "status_effect.fire" ||
+            std::abs(fire_acts[0].pct - 28.0) > 0.01) return 45;
+
+        // Explicitly disabled sub-rule must NOT fall back to generic status_effect
+        hd2::Event elec_ev;
+        elec_ev.kind = hd2::EventKind::StatusEffect;
+        elec_ev.effect_label = "electric";
+        if (!re.actions(elec_ev, 10.0).empty()) return 46;
+
+        // Unconfigured label must fall back to generic status_effect
+        hd2::Event thorn_ev;
+        thorn_ev.kind = hd2::EventKind::StatusEffect;
+        thorn_ev.effect_label = "thornbush";
+        auto thorn_acts = re.actions(thorn_ev, 10.0);
+        if (thorn_acts.size() != 1 || thorn_acts[0].name != "status_effect") return 47;
     }
 
     // Verify bridge_config parsing (comments + double quotes) and NaN rejection

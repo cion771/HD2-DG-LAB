@@ -129,6 +129,25 @@ AppConfig::AppConfig() {
     status_ef.priority = 2;
     rules["status_effect"] = status_ef;
 
+    auto add_status_rule = [&](const char* key, double pct, const char* wave,
+                               double dur_ms, const char* ch, double cd_ms, int prio) {
+        RuleConfig r;
+        r.enabled = true;
+        r.base_pct = pct;
+        r.wave = wave;
+        r.duration_ms = dur_ms;
+        r.channel = ch;
+        r.cooldown_ms = cd_ms;
+        r.priority = prio;
+        rules[key] = r;
+    };
+    add_status_rule("status_effect.toxic_gas", 18.0, "breath",    1200.0, "B",    2000.0, 2);
+    add_status_rule("status_effect.fire",      24.0, "sting",      900.0, "B",    1800.0, 2);
+    add_status_rule("status_effect.electric",  26.0, "pinch",      600.0, "both", 1200.0, 3);
+    add_status_rule("status_effect.bleed",     18.0, "heartbeat", 1000.0, "B",    2000.0, 2);
+    add_status_rule("status_effect.acid",      22.0, "ramp_up",    900.0, "B",    1800.0, 2);
+    add_status_rule("status_effect.radiation", 20.0, "buzz",      1000.0, "B",    2000.0, 2);
+
     RuleConfig downed;
     downed.enabled = true;
     downed.base_pct = 35.0;

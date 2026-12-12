@@ -75,11 +75,18 @@ std::vector<Action> RuleEngine::actions(const Event& ev, double now) {
             return {make_action("limb_injury", r, pct, r.duration_ms, now)};
         }
         case EventKind::StatusEffect: {
-            auto r = get_rule("status_effect");
+            std::string rule_key = "status_effect";
+            if (!ev.effect_label.empty()) {
+                std::string specific = "status_effect." + ev.effect_label;
+                if (cfg_.rules.find(specific) != cfg_.rules.end()) {
+                    rule_key = std::move(specific);
+                }
+            }
+            auto r = get_rule(rule_key);
             if (!r.enabled) return {};
-            std::string key = "status_effect:" + ev.effect_label;
-            if (!cooldown_ok(key, r.cooldown_ms, now)) return {};
-            return {make_action("status_effect", r, r.base_pct, r.duration_ms, now)};
+            std::string cd_key = "status_effect:" + ev.effect_label;
+            if (!cooldown_ok(cd_key, r.cooldown_ms, now)) return {};
+            return {make_action(rule_key, r, r.base_pct, r.duration_ms, now)};
         }
         case EventKind::Downed: {
             auto r = get_rule("downed");

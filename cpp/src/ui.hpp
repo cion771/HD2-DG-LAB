@@ -70,6 +70,7 @@ private:
 
     // Editable config draft
     AppConfig draft_;
+    bool status_rules_expanded_ = false;
 
     // Device page state
     bool show_qr_ = true;

@@ -115,7 +115,13 @@ void set_item(std::vector<std::string>& v, const std::string& k, bool on) {
 const char* rule_label_zh(const std::string& k) {
     if (k == "damage") return "受伤 (damage)";
     if (k == "limb_injury") return "肢体损伤 (limb_injury)";
-    if (k == "status_effect") return "异常状态 (HD2Data buffs)";
+    if (k == "status_effect") return "异常状态 (默认兜底)";
+    if (k == "status_effect.toxic_gas") return "毒气 (toxic_gas)";
+    if (k == "status_effect.fire") return "着火 (fire)";
+    if (k == "status_effect.electric") return "触电 (electric)";
+    if (k == "status_effect.bleed") return "流血 (bleed)";
+    if (k == "status_effect.acid") return "腐蚀 (acid)";
+    if (k == "status_effect.radiation") return "辐射 (radiation)";
     if (k == "downed") return "倒地 (HD2Data downed)";
     if (k == "death") return "阵亡 (death)";
     if (k == "low_health") return "低血量 (low_health)";
@@ -614,12 +620,13 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
     ImGui::BeginChild("RulesScroll", ImVec2(0, 0), false);
 
     // Per-event rules
-    ImGui::BeginChild("EventRulesCard", ImVec2(0, dp(320)), true);
-    ImGui::Text("事件强度规则（含 MDL3 HD2Data 异常状态与倒地）");
+    float rules_card_h = status_rules_expanded_ ? dp(430) : dp(290);
+    ImGui::BeginChild("EventRulesCard", ImVec2(0, rules_card_h), true);
+    ImGui::Text("事件强度规则（点击「异常状态」展开毒气、着火、触电等独立配置）");
     ImGui::Separator();
-    if (ImGui::BeginTable("RulesTbl", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
+    if (ImGui::BeginTable("RulesTbl", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_ScrollY)) {
         ImGui::TableSetupColumn("启用", ImGuiTableColumnFlags_WidthFixed, dp(56));
-        ImGui::TableSetupColumn("事件", ImGuiTableColumnFlags_WidthStretch, 1.9f);
+        ImGui::TableSetupColumn("事件", ImGuiTableColumnFlags_WidthStretch, 2.0f);
         ImGui::TableSetupColumn("基础强度 %", ImGuiTableColumnFlags_WidthStretch, 1.15f);
         ImGui::TableSetupColumn("波形", ImGuiTableColumnFlags_WidthStretch, 1.25f);
         ImGui::TableSetupColumn("时长 ms", ImGuiTableColumnFlags_WidthStretch, 1.15f);
@@ -627,20 +634,53 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
         ImGui::TableSetupColumn("冷却 ms", ImGuiTableColumnFlags_WidthStretch, 1.15f);
         ImGui::TableHeadersRow();
 
-        static const char* kOrder[] = {"damage", "limb_injury", "status_effect", "downed", "death", "low_health"};
+        static const char* kTopOrder[] = {
+            "damage",
+            "limb_injury",
+            "status_effect",
+            "downed",
+            "death",
+            "low_health",
+        };
+        static const char* kStatusSubOrder[] = {
+            "status_effect.toxic_gas",
+            "status_effect.fire",
+            "status_effect.electric",
+            "status_effect.bleed",
+            "status_effect.acid",
+            "status_effect.radiation",
+        };
         auto presets = waves::preset_names();
         for (const auto& [k, _] : draft_.waves.entries) {
             if (!has_item(presets, k)) presets.push_back(k);
         }
 
-        for (const char* rk : kOrder) {
+        auto render_rule_row = [&](const char* rk, bool is_parent_status, bool is_sub_status) {
             auto& r = draft_.rules[rk];
             ImGui::PushID(rk);
             ImGui::TableNextRow();
+            if (is_sub_status) {
+                ImU32 sub_bg = is_dark_ ? IM_COL32(36, 44, 56, 110) : IM_COL32(236, 242, 250, 160);
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, sub_bg);
+            }
             ImGui::TableNextColumn();
             ImGui::Checkbox("##en", &r.enabled);
             ImGui::TableNextColumn();
-            ImGui::Text("%s", rule_label_zh(rk));
+            if (is_parent_status) {
+                ImGui::SetNextItemOpen(status_rules_expanded_, ImGuiCond_Once);
+                ImGuiTreeNodeFlags tflags = ImGuiTreeNodeFlags_SpanAvailWidth |
+                                            ImGuiTreeNodeFlags_FramePadding |
+                                            ImGuiTreeNodeFlags_NoTreePushOnOpen;
+                status_rules_expanded_ = ImGui::TreeNodeEx("##status_group", tflags, "%s (6项子状态)", rule_label_zh(rk));
+            } else if (is_sub_status) {
+                ImGui::Indent(dp(18.0f));
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("└ %s", rule_label_zh(rk));
+                ImGui::Unindent(dp(18.0f));
+            } else {
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("%s", rule_label_zh(rk));
+            }
             ImGui::TableNextColumn();
             float bp = (float)r.base_pct;
             ImGui::SetNextItemWidth(-1);
@@ -668,6 +708,16 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
             ImGui::SetNextItemWidth(-1);
             if (ImGui::InputFloat("##cd", &cd, 100.0f, 500.0f, "%.0f")) r.cooldown_ms = safe_min0((double)cd, r.cooldown_ms);
             ImGui::PopID();
+        };
+
+        for (const char* rk : kTopOrder) {
+            bool is_status = (std::strcmp(rk, "status_effect") == 0);
+            render_rule_row(rk, is_status, false);
+            if (is_status && status_rules_expanded_) {
+                for (const char* sub : kStatusSubOrder) {
+                    render_rule_row(sub, false, true);
+                }
+            }
         }
         ImGui::EndTable();
     }
