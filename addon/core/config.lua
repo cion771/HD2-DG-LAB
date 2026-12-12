@@ -117,6 +117,10 @@ return function(H)
         if text then
             local chunk, err = loadstring(text, '@bridge_config.lua')
             if chunk then
+                -- 沙箱化执行配置表：禁止访问 _G / io / os 等全局函数
+                if type(setfenv) == 'function' then
+                    pcall(setfenv, chunk, {})
+                end
                 local ok, value = pcall(chunk)
                 if ok and type(value) == 'table' then
                     if type(value.config) == 'table' then value = value.config end
@@ -137,9 +141,21 @@ return function(H)
         return false, 'no config file'
     end
 
-    --- MDL3 选项覆盖（只有前者不存在时才生效）
+    --- MDL3 启动选项快照：仅当 bridge_config 文件未设置该项时才填充，避免菜单默认值覆盖桌面端写入的 live 配置
     function M.apply_options(snapshot)
-        apply_table(snapshot, 'mdl3')
+        if type(snapshot) ~= 'table' then return end
+        for k, v in pairs(snapshot) do
+            if type(k) == 'string' and (M.source[k] == nil or M.source[k] == 'default') then
+                set(k, v, 'mdl3')
+            end
+        end
+    end
+
+    --- 游戏内实时菜单修改（on_setting）：主动覆盖当前运行值并重新校验
+    function M.set_option(key, value)
+        if type(key) ~= 'string' then return end
+        set(key, value, 'mdl3:runtime')
+        sanitize()
     end
 
     function M.init(ctx, log)

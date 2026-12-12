@@ -46,6 +46,11 @@ bool is_valid_hex_unit(const std::string& s) {
     for (unsigned char c : s) {
         if (!std::isxdigit(c)) return false;
     }
+    // Check frequencies in DG-LAB legal range [FREQ_MIN, FREQ_MAX] (10..240)
+    for (int k = 0; k < 4; ++k) {
+        int freq = std::stoi(s.substr(k * 2, 2), nullptr, 16);
+        if (freq < FREQ_MIN || freq > FREQ_MAX) return false;
+    }
     // Check intensities <= 100 (0x64)
     for (int k = 4; k < 8; ++k) {
         int val = std::stoi(s.substr(k * 2, 2), nullptr, 16);

@@ -20,6 +20,8 @@ public:
     double accumulated() const { return acc_; }
     double hp_component() const;
     double bonus() const;
+    bool applies_to(const std::string& rule_name) const;
+    double bonus_for(const std::string& rule_name) const;
     std::string describe() const;
 
 private:

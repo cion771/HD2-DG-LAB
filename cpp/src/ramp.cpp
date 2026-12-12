@@ -64,6 +64,15 @@ double PunishmentRamp::bonus() const {
     return std::min(cap, acc_ + hp_component());
 }
 
+bool PunishmentRamp::applies_to(const std::string& rule_name) const {
+    if (!cfg_.enabled || rule_name.empty()) return false;
+    return std::find(cfg_.apply_to.begin(), cfg_.apply_to.end(), rule_name) != cfg_.apply_to.end();
+}
+
+double PunishmentRamp::bonus_for(const std::string& rule_name) const {
+    return applies_to(rule_name) ? bonus() : 0.0;
+}
+
 std::string PunishmentRamp::describe() const {
     if (!cfg_.enabled) return "未启用";
     char buf[160];

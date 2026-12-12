@@ -60,13 +60,13 @@ end
 
 local previous_update, how = get_global('update')
 set_global('update', function(...)
-    bridge.guard(bridge.update, bridge, ...)
+    bridge.guard(bridge.update, ...)
     if type(previous_update) == 'function' then return previous_update(...) end
 end)
 H.log.log('每帧钩子：update（' .. tostring(how or '新建') .. '）', true)
 
 local previous_shutdown = get_global('shutdown')
 set_global('shutdown', function(...)
-    pcall(bridge.shutdown, bridge, 'game shutdown')
+    pcall(bridge.shutdown, 'game shutdown')
     if type(previous_shutdown) == 'function' then return previous_shutdown(...) end
 end)

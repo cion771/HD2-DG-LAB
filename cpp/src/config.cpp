@@ -1,5 +1,7 @@
 #include "config.hpp"
+#include "version.hpp"
 
+#include <cmath>
 #include <fstream>
 
 namespace hd2 {
@@ -180,7 +182,7 @@ json AppConfig::to_json() const {
     else vision_j["hp_bar"] = nullptr;
 
     return json{
-        {"source", "hook"},
+        {"source", source},
         {"device", {
             {"kind", device.kind},
             {"host", device.host},
@@ -259,6 +261,7 @@ AppConfig AppConfig::from_json(const json& j) {
     AppConfig cfg;
     if (!j.is_object()) return cfg;
 
+    get_if_present(j, "source", cfg.source);
     if (j.contains("device") && j["device"].is_object()) {
         const auto& d = j["device"];
         get_if_present(d, "kind", cfg.device.kind);
@@ -382,9 +385,23 @@ void AppConfig::save(const std::filesystem::path& path) const {
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-    if (ofs) {
-        ofs << to_json().dump(2);
+    std::string payload = to_json().dump(2);
+    auto tmp_path = std::filesystem::path(path.wstring() + L".tmp");
+    {
+        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!ofs) return;
+        ofs.write(payload.data(), (std::streamsize)payload.size());
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            std::filesystem::remove(tmp_path, ec);
+            return;
+        }
+    }
+    if (!MoveFileExW(tmp_path.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::filesystem::copy_file(tmp_path, path, std::filesystem::copy_options::overwrite_existing, ec);
+        std::filesystem::remove(tmp_path, ec);
     }
 }
 

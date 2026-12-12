@@ -170,7 +170,57 @@ int run_smoke_test(const std::filesystem::path& data_dir, const std::filesystem:
     auto cfg_path = data_dir / L"smoke_config.json";
     hd2::AppConfig cfg;
     cfg.device.kind = "mock";
+    cfg.detect.dead_hold_s = 0.25;
+    cfg.safety.max_session_seconds = 1.0;
     cfg.save(cfg_path);
+
+    // Verify waves hex freq bounds (10..240) and intensity bounds (0..100)
+    if (hd2::waves::is_valid_hex_unit("0909090932323232")) return 30;
+    if (hd2::waves::is_valid_hex_unit("F5F5F5F532323232")) return 31;
+    if (!hd2::waves::is_valid_hex_unit("0A0A0A0A32323232")) return 32;
+    if (!hd2::waves::is_valid_hex_unit("F0F0F0F064646464")) return 33;
+
+    // Verify SafetyGuard NaN defense & session budget auto-reset on re-arm
+    {
+        hd2::SafetyConfig sc;
+        sc.max_pct = 30.0;
+        sc.max_absolute = 40;
+        sc.max_session_seconds = 0.5;
+        hd2::SafetyGuard sg(sc);
+        sg.arm();
+        if (sg.effective_pct(std::nan(""), 1.0) != 0.0) return 34;
+        if (sg.strength_for(std::nan(""), 100, "A") != 0) return 35;
+        if (sg.record_output_time(0.6)) return 36; // Must trip
+        if (sg.armed()) return 37;
+        sg.arm(); // Must auto-reset session_seconds_ so it doesn't re-trip in 50ms
+        if (!sg.armed() || sg.session_seconds() != 0.0) return 38;
+    }
+
+    // Verify PunishmentRamp::bonus_for respects apply_to
+    {
+        hd2::RampConfig rc;
+        rc.enabled = true;
+        rc.per_event = 5.0;
+        rc.ceiling_pct = 20.0;
+        rc.apply_to = {"damage", "limb_injury"};
+        hd2::PunishmentRamp ramp(rc);
+        hd2::Event ev;
+        ev.kind = hd2::EventKind::Damage;
+        ev.t = 10.0;
+        ramp.on_event(ev, 10.0);
+        if (ramp.bonus_for("damage") < 4.9) return 39;
+        if (ramp.bonus_for("death") != 0.0) return 40;
+    }
+
+    // Verify bridge_config parsing (comments + double quotes) and NaN rejection
+    {
+        auto parsed = hd2::parse_bridge_config("-- mode = 'safe'\nmode = \"live\"\ninterval = 0.05\n");
+        if (parsed.mode != "live" || std::abs(parsed.interval - 0.05) > 0.001) return 41;
+        hd2::BridgeConfig bad;
+        bad.interval = std::nan("");
+        std::string berr;
+        if (hd2::write_bridge_config(bridge_dir, bad, berr)) return 42;
+    }
 
     hd2::ControllerEngine engine(cfg_path, data_dir, bridge_dir);
     auto snap0 = engine.snapshot();
@@ -193,7 +243,7 @@ int run_smoke_test(const std::filesystem::path& data_dir, const std::filesystem:
     auto u = hd2::waves::build_preset("death", 1000.0);
     if (u.size() != 10) return 17;
 
-    // Verify MDL3 bridge_state.json protocol (heartbeat must NOT renew state; state with hp_max MUST)
+    // Verify MDL3 bridge_state.json protocol (heartbeat must NOT renew state; malformed JSON must NOT crash)
     std::error_code ec;
     std::filesystem::create_directories(bridge_dir, ec);
     auto bstate = bridge_dir / L"bridge_state.json";
@@ -206,12 +256,55 @@ int run_smoke_test(const std::filesystem::path& data_dir, const std::filesystem:
 
     {
         std::ofstream ofs(bstate, std::ios::binary | std::ios::trunc);
+        ofs << "{\"ev\":null,\"hp\":\"bad\",\"effects\":123}\n";
+    }
+    Sleep(100);
+
+    {
+        std::ofstream ofs(bstate, std::ios::binary | std::ios::trunc);
         ofs << "{\"v\":1,\"ev\":\"state\",\"hp\":80,\"hp_max\":100,\"limbs\":[0,0,0,0,0,0],\"bleeding\":1,\"dead\":0,\"life\":\"downed\",\"effects\":[\"bleed\",\"fire\"],\"build\":\"HD2Data\"}\n";
     }
     Sleep(120);
     auto snap_mdl3 = engine.snapshot();
     if (!snap_mdl3.data_fresh || !snap_mdl3.hp.has_value() || std::abs(*snap_mdl3.hp - 0.8) > 0.02) return 20;
     if (snap_mdl3.life != "downed" || snap_mdl3.effects.size() != 2 || snap_mdl3.build_tag != "HD2Data") return 21;
+
+    // Manual state sample (without effects) must NOT wipe active HD2Data effects
+    if (!engine.inject_event("state", 75.0, err)) return 22;
+    if (engine.snapshot().effects.size() != 2) return 23;
+
+    // Verify DeathTracker survives 50ms tick_loop without resetting hold timer!
+    {
+        std::ofstream ofs(bstate, std::ios::binary | std::ios::trunc);
+        ofs << "{\"v\":1,\"ev\":\"state\",\"hp\":0,\"hp_max\":100,\"limbs\":[0,0,0,0,0,0],\"bleeding\":0,\"dead\":1,\"life\":\"dead\",\"build\":\"HD2Data\"}\n";
+    }
+    Sleep(120);
+    {
+        // Send second dead sample after dead_hold_s (0.25s) — tick_loop ran multiple times in between!
+        Sleep(220);
+        std::ofstream ofs(bstate, std::ios::binary | std::ios::trunc);
+        ofs << "{\"v\":1,\"ev\":\"state\",\"seq\":2,\"hp\":0,\"hp_max\":100,\"limbs\":[0,0,0,0,0,0],\"bleeding\":0,\"dead\":1,\"life\":\"dead\",\"build\":\"HD2Data\"}\n";
+    }
+    Sleep(120);
+    auto snap_dead = engine.snapshot();
+    bool saw_death = false;
+    bool saw_false_revive = false;
+    for (const auto& line : snap_dead.recent_events) {
+        if (line.find("阵亡") != std::string::npos) saw_death = true;
+        if (line.find("复活") != std::string::npos) saw_false_revive = true;
+    }
+    if (!saw_death || saw_false_revive) return 24;
+
+    // Verify F11 pause stops detection but keeps device_running online (no phone disconnect!)
+    engine.toggle_detection_hotkey("F11");
+    auto snap_paused = engine.snapshot();
+    if (snap_paused.detecting || !snap_paused.device_running) return 25;
+    engine.toggle_detection_hotkey("F11");
+    if (!engine.snapshot().detecting) return 26;
+
+    // Verify save_config(..., true) and stop_all() do not deadlock
+    engine.save_config(cfg, true);
+    if (engine.snapshot().armed || engine.snapshot().detecting) return 27;
 
     engine.trip("smoke_test");
     if (engine.snapshot().armed) return 18;
@@ -316,6 +409,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     bool running = true;
     bool prev_dark = dark_mode;
+    bool swap_chain_occluded = false;
     while (running) {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
@@ -324,6 +418,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             if (msg.message == WM_QUIT) running = false;
         }
         if (!running) break;
+
+        // Avoid 100% CPU busy-spin when minimized or swap chain is occluded
+        if (IsIconic(hwnd)) {
+            Sleep(30);
+            continue;
+        }
+        if (swap_chain_occluded && g_pSwapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED) {
+            Sleep(30);
+            continue;
+        }
+        swap_chain_occluded = false;
 
         if (g_resizeWidth != 0 && g_resizeHeight != 0) {
             CleanupRenderTarget();
@@ -356,7 +461,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_col);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
-        g_pSwapChain->Present(1, 0);
+        HRESULT hr = g_pSwapChain->Present(1, 0);
+        swap_chain_occluded = (hr == DXGI_STATUS_OCCLUDED);
     }
 
     // Safe shutdown: trip & stop device BEFORE tearing down window

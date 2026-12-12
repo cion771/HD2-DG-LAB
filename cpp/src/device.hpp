@@ -76,9 +76,8 @@ private:
     void handle_http_upgrade(Client& c);
     void handle_ws_frames(Client& c);
     void handle_json_message(Client& c, const std::string& text);
-    void send_ws_frame(uintptr_t sock, uint8_t opcode, const std::string& payload);
-    void send_raw_json(uintptr_t sock, const std::string& json_str);
-    void broadcast_msg(const std::string& msg, const std::string& type = "msg");
+    bool send_ws_frame(uintptr_t sock, uint8_t opcode, const std::string& payload);
+    bool send_raw_json(uintptr_t sock, const std::string& json_str);
     void queue_outbound(const std::string& type, const std::string& msg);
 
     std::string host_;

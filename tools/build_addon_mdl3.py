@@ -62,7 +62,7 @@ DEFAULT_GUID = "c1f4a7e2-9b3d-4a68-8e05-2d7c6b91f4a3"
 DEFAULT_PATCH_NUMBER = 3
 MODULE_PREFIX = ENTRY_RESOURCE + "/"
 LOCAL_FOLDER = ENTRY_RESOURCE.split("/")[1]   # mods/hd2coyote/... -> hd2coyote
-ICON = ROOT / "assets" / "icon.png"
+ICON = ROOT / "assets" / "hd2-dg-lab-icon-final.png"
 DEFAULT_ADDON_DIR = ROOT / "addon"
 DEFAULT_OUTPUT = ROOT / "build" / "mdl3"
 SKIP_DIRS = {"__pycache__"}
@@ -71,6 +71,7 @@ SKIP_DIRS = {"__pycache__"}
 EXPECTED = (
     "mod.lua",
     "entry.lua",
+    "core/load.lua",
     "core/log.lua",
     "core/json.lua",
     "core/compat.lua",
@@ -173,21 +174,26 @@ def resolve_version(version_file: Path | None) -> str:
 
 
 def inspect_mod_lua_version(found: Discovery, version: str) -> tuple[bool, str]:
-    """addon/mod.lua 的 local VERSION 必须和 VERSION 文件一致；还没写就只警告。
+    """addon/mod.lua 与 addon/entry.lua 的 local VERSION 必须和 VERSION 文件一致。
 
     返回 (是否通过, 说明)。先把清单和说明打完再退出，出错时也能看到现场。
     """
-    mod = found.addon_dir / "mod.lua"
-    if not mod.exists():
-        return True, f"mod.lua 缺失，跳过版本一致性校验（VERSION={version}）"
-    text = mod.read_text(encoding="utf-8", errors="replace")
-    match = build_addon.VERSION_RE.search(text)
-    if not match:
-        return True, f"mod.lua 里还没写 local VERSION = '...'，跳过一致性校验（VERSION={version}）"
-    if match.group(1) != version:
-        return False, (f"版本号不一致：VERSION 文件是 {version}，addon/mod.lua 里写的是 "
-                       f"{match.group(1)}（改一处，两处一起改）")
-    return True, f"VERSION 文件与 addon/mod.lua 一致：{version}"
+    checked = []
+    for rel in ("mod.lua", "entry.lua"):
+        p = found.addon_dir / rel
+        if not p.exists():
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        match = build_addon.VERSION_RE.search(text)
+        if not match:
+            continue
+        if match.group(1) != version:
+            return False, (f"版本号不一致：VERSION 文件是 {version}，addon/{rel} 里写的是 "
+                           f"{match.group(1)}（改一处，全部一起改）")
+        checked.append(rel)
+    if not checked:
+        return True, f"未检测到入口 local VERSION，跳过一致性校验（VERSION={version}）"
+    return True, f"VERSION 文件与 {'/'.join(checked)} 一致：{version}"
 
 
 # --------------------------------------------------------------------- 构建

@@ -35,6 +35,7 @@ public:
 
     void start(const AppConfig& cfg, SampleCallback on_sample, DirectEventCallback on_event);
     void stop();
+    void update_vision(const VisionConfig& vcfg);
     bool running() const { return running_.load(); }
     std::vector<SourceStatus> statuses(const AppConfig& cfg) const;
 
@@ -43,9 +44,8 @@ public:
 
 private:
     void run_udp(std::string host, int port);
-    void run_bridge_file();
-    void run_http(int port);
-    void run_vision(VisionConfig vcfg);
+    void run_bridge_file(double timeout_s);
+    void run_vision();
     void parse_json_payload(const std::string& text, const std::string& src_name);
 
     std::filesystem::path bridge_dir_;
@@ -55,6 +55,9 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_req_{false};
     std::vector<std::thread> threads_;
+
+    mutable std::mutex vision_mu_;
+    VisionConfig vision_cfg_;
 
     mutable std::mutex stat_mu_;
     std::map<std::string, SourceStatus> stats_;

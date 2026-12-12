@@ -171,7 +171,8 @@ return function(H)
 
     function B.update(dt)
         if B.dead or B.mode == 'safe' then return end
-        local now = H.clock.step_ms(dt)
+        H.clock.step_ms(dt)
+        local now = H.clock.now_ms()
         if B.mode == 'live' and not H.source and B._load and (now - (B._retry_ms or 0)) >= 2000 then
             B._retry_ms = now
             local source, detail = pick_source(B._load)
@@ -190,6 +191,61 @@ return function(H)
             end
         end
         if H.sampler then H.sampler.update(dt) end
+    end
+
+    function B.set_option(key, value)
+        if B.dead or not H.config then return false end
+        local k = tostring(key or '')
+        H.config.set_option(k, value)
+        H.log.log('选项变更并生效：' .. k .. '=' .. tostring(H.config.get(k)), true)
+        if H.sampler then
+            H.sampler.interval_ms = H.config.get('interval') * 1000
+            H.sampler.beat_ms = H.config.get('heartbeat') * 1000
+        end
+        if k == 'mode' then
+            local new_mode = H.config.get('mode')
+            if new_mode ~= B.mode then
+                B.mode = new_mode
+                if H.meta then H.meta.mode = new_mode end
+                if new_mode == 'safe' then
+                    if H.source and type(H.source.shutdown) == 'function' then pcall(H.source.shutdown) end
+                    H.source = nil
+                    if H.sampler then H.sampler.attach(nil, 'safe') end
+                    H.log.status(true, 'safe 模式：只写日志，不读游戏、不发包')
+                else
+                    if H.net and H.net.backend == 'none' then
+                        H.net.init(H.config, H.log, H.json)
+                    end
+                    if not H.sampler and H.net and H.net.backend ~= 'none' and B._load then
+                        H.sampler = B._load('state/sampler')
+                        H.sampler.init(H.config, H.log, H.net, H.clock)
+                    end
+                    if new_mode == 'live' and not H.source and B._load then
+                        local source, detail = pick_source(B._load)
+                        H.source = source
+                        B.source_reason = detail
+                        if source and H.sampler then H.sampler.attach(source, detail) end
+                    end
+                    if H.sampler then H.sampler.hello('mode=' .. new_mode) end
+                end
+            end
+        elseif k == 'source' or k == 'mock' then
+            if H.source and type(H.source.shutdown) == 'function' then pcall(H.source.shutdown) end
+            H.source = nil
+            if B.mode == 'live' and B._load then
+                local source, detail = pick_source(B._load)
+                H.source = source
+                B.source_reason = detail
+                if source and H.sampler then
+                    H.sampler.attach(source, detail)
+                end
+            end
+        elseif k == 'transport' or k == 'port' then
+            if B.mode ~= 'safe' and H.net then
+                H.net.init(H.config, H.log, H.json)
+            end
+        end
+        return true
     end
 
     function B.shutdown(why)

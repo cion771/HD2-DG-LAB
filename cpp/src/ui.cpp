@@ -37,14 +37,52 @@ void draw_badge(const char* text, const ImVec4& bg, const ImVec4& fg) {
     ImGui::Dummy(sz);
 }
 
+double safe_clamp(double v, double lo, double hi, double fallback) {
+    if (!std::isfinite(v)) return fallback;
+    return std::clamp(v, lo, hi);
+}
+
+double safe_min0(double v, double fallback) {
+    if (!std::isfinite(v)) return fallback;
+    return std::max(0.0, v);
+}
+
 void draw_qr_code(const std::string& payload, float size_px) {
     if (payload.empty()) {
         ImGui::TextDisabled("启动设备服务后，在这里显示连接二维码。");
         return;
     }
-    using qrcodegen::QrCode;
-    QrCode qr = QrCode::encodeText(payload.c_str(), QrCode::Ecc::MEDIUM);
-    int n = qr.getSize();
+    static std::string cached_payload;
+    static int cached_n = 0;
+    static std::vector<uint8_t> cached_mods;
+    static bool cached_ok = false;
+
+    if (payload != cached_payload) {
+        cached_payload = payload;
+        cached_mods.clear();
+        cached_n = 0;
+        cached_ok = false;
+        try {
+            using qrcodegen::QrCode;
+            QrCode qr = QrCode::encodeText(payload.c_str(), QrCode::Ecc::MEDIUM);
+            cached_n = qr.getSize();
+            cached_mods.resize((size_t)cached_n * (size_t)cached_n, 0);
+            for (int y = 0; y < cached_n; ++y) {
+                for (int x = 0; x < cached_n; ++x) {
+                    cached_mods[(size_t)y * (size_t)cached_n + (size_t)x] = qr.getModule(x, y) ? 1 : 0;
+                }
+            }
+            cached_ok = true;
+        } catch (...) {
+            cached_ok = false;
+        }
+    }
+    if (!cached_ok || cached_n <= 0) {
+        ImGui::TextDisabled("连接地址过长，无法生成二维码（请检查广播 IP 配置）。");
+        return;
+    }
+
+    int n = cached_n;
     int border = 3;
     int total = n + border * 2;
     float cell = size_px / (float)total;
@@ -54,7 +92,7 @@ void draw_qr_code(const std::string& payload, float size_px) {
     dl->AddRectFilled(p0, ImVec2(p0.x + size_px, p0.y + size_px), IM_COL32(255, 255, 255, 255), 8.0f);
     for (int y = 0; y < n; ++y) {
         for (int x = 0; x < n; ++x) {
-            if (qr.getModule(x, y)) {
+            if (cached_mods[(size_t)y * (size_t)n + (size_t)x]) {
                 ImVec2 a(p0.x + (x + border) * cell, p0.y + (y + border) * cell);
                 ImVec2 b(a.x + cell + 0.5f, a.y + cell + 0.5f);
                 dl->AddRectFilled(a, b, IM_COL32(18, 20, 24, 255));
@@ -103,6 +141,13 @@ DesktopUI::DesktopUI(ControllerEngine& engine) : engine_(engine) {
     reload_bridge_diag();
 }
 
+DesktopUI::~DesktopUI() {
+    picker_cancel_.store(true);
+    if (picker_thread_.joinable()) {
+        picker_thread_.join();
+    }
+}
+
 void DesktopUI::show_toast(const std::string& msg, bool is_error) {
     toast_msg_ = msg;
     toast_err_ = is_error;
@@ -131,7 +176,16 @@ void DesktopUI::reload_bridge_diag() {
 }
 
 void DesktopUI::apply_theme(const std::string& mode, bool& dark_mode_out) {
-    bool dark = (mode == "dark") || (mode == "system" && system_prefers_dark());
+    bool sys_dark = cached_sys_dark_;
+    if (mode == "system") {
+        double now = monotonic_now();
+        if (now - cached_sys_dark_t_ >= 2.0) {
+            cached_sys_dark_ = system_prefers_dark();
+            cached_sys_dark_t_ = now;
+        }
+        sys_dark = cached_sys_dark_;
+    }
+    bool dark = (mode == "dark") || (mode == "system" && sys_dark);
     if (applied_theme_ == mode && is_dark_ == dark && std::abs(applied_dpi_ - dpi_scale_) < 0.01f) {
         dark_mode_out = is_dark_;
         return;
@@ -249,7 +303,7 @@ void DesktopUI::render_top_bar(const EngineSnapshot& snap, bool& dark_mode_out) 
         if (draft_.ui.theme == "system") draft_.ui.theme = "light";
         else if (draft_.ui.theme == "light") draft_.ui.theme = "dark";
         else draft_.ui.theme = "system";
-        engine_.save_config(draft_, false);
+        commit_config_section([&](AppConfig& c) { c.ui.theme = draft_.ui.theme; }, false);
         apply_theme(draft_.ui.theme, dark_mode_out);
     }
     ImGui::SameLine(0, dp(8));
@@ -316,12 +370,19 @@ void DesktopUI::render_home(const EngineSnapshot& snap) {
         engine_.arm();
         show_toast("已重新武装：允许按安全上限输出");
     }
+    if (snap.session_seconds > 0.0) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("重置计时")) {
+            engine_.reset_session_time();
+            show_toast("已重置会话累计输出时长");
+        }
+    }
     ImGui::Spacing();
     if (!snap.armed) {
         ImGui::TextDisabled("状态：%s", snap.mute_reason.empty() ? "未武装（不会输出）" : snap.mute_reason.c_str());
     } else {
         ImGui::TextColored(ImVec4(0.16f, 0.68f, 0.32f, 1.0f), "状态：已武装（受单次 %.0f%% / 绝对 %d 上限约束）",
-                           draft_.safety.max_pct, draft_.safety.max_absolute);
+                           snap.safety_max_pct, snap.safety_max_absolute);
     }
     ImGui::EndChild();
 
@@ -541,7 +602,7 @@ void DesktopUI::render_device(const EngineSnapshot& snap) {
     if (ImGui::Button("保存设备设置")) {
         draft_.device.host = dev_host_;
         draft_.device.advertise_ip = dev_adv_ip_;
-        engine_.save_config(draft_, true);
+        commit_config_section([&](AppConfig& c) { c.device = draft_.device; }, true);
         show_toast("设备设置已保存，已安全停止旧连接（需重新启动并武装）");
     }
     ImGui::Spacing();
@@ -568,7 +629,9 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
 
         static const char* kOrder[] = {"damage", "limb_injury", "status_effect", "downed", "death", "low_health"};
         auto presets = waves::preset_names();
-        for (const auto& [k, _] : draft_.waves.entries) presets.push_back(k);
+        for (const auto& [k, _] : draft_.waves.entries) {
+            if (!has_item(presets, k)) presets.push_back(k);
+        }
 
         for (const char* rk : kOrder) {
             auto& r = draft_.rules[rk];
@@ -581,7 +644,7 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
             ImGui::TableNextColumn();
             float bp = (float)r.base_pct;
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::InputFloat("##bp", &bp, 1.0f, 5.0f, "%.1f")) r.base_pct = std::clamp((double)bp, 0.0, 100.0);
+            if (ImGui::InputFloat("##bp", &bp, 1.0f, 5.0f, "%.1f")) r.base_pct = safe_clamp((double)bp, 0.0, 100.0, r.base_pct);
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1);
             if (ImGui::BeginCombo("##wave", r.wave.c_str())) {
@@ -593,7 +656,7 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
             ImGui::TableNextColumn();
             float dur = (float)r.duration_ms;
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::InputFloat("##dur", &dur, 100.0f, 500.0f, "%.0f")) r.duration_ms = std::clamp((double)dur, 100.0, 8000.0);
+            if (ImGui::InputFloat("##dur", &dur, 100.0f, 500.0f, "%.0f")) r.duration_ms = safe_clamp((double)dur, 100.0, 8000.0, r.duration_ms);
             ImGui::TableNextColumn();
             const char* chs[] = {"default", "A", "B", "both", "alternate"};
             int ci = 0;
@@ -603,7 +666,7 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
             ImGui::TableNextColumn();
             float cd = (float)r.cooldown_ms;
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::InputFloat("##cd", &cd, 100.0f, 500.0f, "%.0f")) r.cooldown_ms = std::max(0.0, (double)cd);
+            if (ImGui::InputFloat("##cd", &cd, 100.0f, 500.0f, "%.0f")) r.cooldown_ms = safe_min0((double)cd, r.cooldown_ms);
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -618,28 +681,32 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
     ImGui::Separator();
     ImGui::Columns(3, "saf_cols", false);
     float master = (float)draft_.safety.master_multiplier;
-    if (ImGui::InputFloat("总倍率 (0~2)", &master, 0.05f, 0.1f, "%.2f")) draft_.safety.master_multiplier = std::clamp((double)master, 0.0, 2.0);
+    if (ImGui::InputFloat("总倍率 (0~2)", &master, 0.05f, 0.1f, "%.2f")) draft_.safety.master_multiplier = safe_clamp((double)master, 0.0, 2.0, draft_.safety.master_multiplier);
     float cha = (float)draft_.safety.channel_a_multiplier;
-    if (ImGui::InputFloat("A 通道倍率", &cha, 0.05f, 0.1f, "%.2f")) draft_.safety.channel_a_multiplier = std::clamp((double)cha, 0.0, 2.0);
+    if (ImGui::InputFloat("A 通道倍率", &cha, 0.05f, 0.1f, "%.2f")) draft_.safety.channel_a_multiplier = safe_clamp((double)cha, 0.0, 2.0, draft_.safety.channel_a_multiplier);
     float max_sess = (float)draft_.safety.max_session_seconds;
-    if (ImGui::InputFloat("会话输出上限(秒,0不限)", &max_sess, 10.0f, 60.0f, "%.0f")) draft_.safety.max_session_seconds = std::max(0.0, (double)max_sess);
+    if (ImGui::InputFloat("会话输出上限(秒,0不限)", &max_sess, 10.0f, 60.0f, "%.0f")) draft_.safety.max_session_seconds = safe_min0((double)max_sess, draft_.safety.max_session_seconds);
     ImGui::NextColumn();
     float maxpct = (float)draft_.safety.max_pct;
-    if (ImGui::InputFloat("单次上限 (%)", &maxpct, 1.0f, 5.0f, "%.1f")) draft_.safety.max_pct = std::clamp((double)maxpct, 0.0, 100.0);
+    if (ImGui::InputFloat("单次上限 (%)", &maxpct, 1.0f, 5.0f, "%.1f")) draft_.safety.max_pct = safe_clamp((double)maxpct, 0.0, 100.0, draft_.safety.max_pct);
     float chb = (float)draft_.safety.channel_b_multiplier;
-    if (ImGui::InputFloat("B 通道倍率", &chb, 0.05f, 0.1f, "%.2f")) draft_.safety.channel_b_multiplier = std::clamp((double)chb, 0.0, 2.0);
+    if (ImGui::InputFloat("B 通道倍率", &chb, 0.05f, 0.1f, "%.2f")) draft_.safety.channel_b_multiplier = safe_clamp((double)chb, 0.0, 2.0, draft_.safety.channel_b_multiplier);
     ImGui::Checkbox("游戏失焦时静音", &draft_.safety.mute_on_focus_loss);
     ImGui::NextColumn();
     ImGui::InputInt("绝对强度上限 (0~200)", &draft_.safety.max_absolute);
     draft_.safety.max_absolute = std::clamp(draft_.safety.max_absolute, 0, 200);
     float dmg_win = (float)draft_.detect.damage_merge_window_ms;
-    if (ImGui::InputFloat("伤害合并窗口 (ms)", &dmg_win, 50.0f, 100.0f, "%.0f")) draft_.detect.damage_merge_window_ms = std::clamp((double)dmg_win, 0.0, 5000.0);
+    if (ImGui::InputFloat("伤害合并窗口 (ms)", &dmg_win, 50.0f, 100.0f, "%.0f")) draft_.detect.damage_merge_window_ms = safe_clamp((double)dmg_win, 0.0, 5000.0, draft_.detect.damage_merge_window_ms);
     ImGui::InputText("游戏窗口标题", game_title_buf_, sizeof(game_title_buf_));
     ImGui::Columns(1);
     ImGui::Spacing();
     if (ImGui::Button("保存强度与安全设置")) {
         draft_.safety.game_window_title = game_title_buf_;
-        engine_.save_config(draft_, false);
+        commit_config_section([&](AppConfig& c) {
+            c.rules = draft_.rules;
+            c.safety = draft_.safety;
+            c.detect = draft_.detect;
+        }, false);
         show_toast("强度与安全设置已保存并立即生效");
     }
     ImGui::EndChild();
@@ -655,19 +722,19 @@ void DesktopUI::render_rules(const EngineSnapshot&) {
     ImGui::Checkbox("阵亡 / 复活时清零", &draft_.ramp.reset_on_death);
     ImGui::Columns(3, "ramp_cols", false);
     float rp_ev = (float)draft_.ramp.per_event;
-    if (ImGui::InputFloat("每事件增加 (%)", &rp_ev, 0.5f, 1.0f, "%.1f")) draft_.ramp.per_event = std::max(0.0, (double)rp_ev);
+    if (ImGui::InputFloat("每事件增加 (%)", &rp_ev, 0.5f, 1.0f, "%.1f")) draft_.ramp.per_event = safe_min0((double)rp_ev, draft_.ramp.per_event);
     float rp_da = (float)draft_.ramp.decay_after_s;
-    if (ImGui::InputFloat("回落等待 (秒)", &rp_da, 0.5f, 1.0f, "%.1f")) draft_.ramp.decay_after_s = std::max(0.0, (double)rp_da);
+    if (ImGui::InputFloat("回落等待 (秒)", &rp_da, 0.5f, 1.0f, "%.1f")) draft_.ramp.decay_after_s = safe_min0((double)rp_da, draft_.ramp.decay_after_s);
     ImGui::NextColumn();
     float rp_hp = (float)draft_.ramp.hp_missing_pct;
-    if (ImGui::InputFloat("缺血权重 (%)", &rp_hp, 1.0f, 5.0f, "%.1f")) draft_.ramp.hp_missing_pct = std::max(0.0, (double)rp_hp);
+    if (ImGui::InputFloat("缺血权重 (%)", &rp_hp, 1.0f, 5.0f, "%.1f")) draft_.ramp.hp_missing_pct = safe_min0((double)rp_hp, draft_.ramp.hp_missing_pct);
     float rp_dp = (float)draft_.ramp.decay_per_s;
-    if (ImGui::InputFloat("回落速度 (%/秒)", &rp_dp, 0.5f, 1.0f, "%.1f")) draft_.ramp.decay_per_s = std::max(0.0, (double)rp_dp);
+    if (ImGui::InputFloat("回落速度 (%/秒)", &rp_dp, 0.5f, 1.0f, "%.1f")) draft_.ramp.decay_per_s = safe_min0((double)rp_dp, draft_.ramp.decay_per_s);
     ImGui::NextColumn();
     float rp_ceil = (float)draft_.ramp.ceiling_pct;
-    if (ImGui::InputFloat("累积封顶 (%)", &rp_ceil, 1.0f, 5.0f, "%.1f")) draft_.ramp.ceiling_pct = std::max(0.0, (double)rp_ceil);
+    if (ImGui::InputFloat("累积封顶 (%)", &rp_ceil, 1.0f, 5.0f, "%.1f")) draft_.ramp.ceiling_pct = safe_min0((double)rp_ceil, draft_.ramp.ceiling_pct);
     if (ImGui::Button("保存累积设置")) {
-        engine_.save_config(draft_, false);
+        commit_config_section([&](AppConfig& c) { c.ramp = draft_.ramp; }, false);
         show_toast("惩罚累积设置已保存");
     }
     ImGui::Columns(1);
@@ -730,7 +797,7 @@ void DesktopUI::render_waves(const EngineSnapshot&) {
         std::string err;
         int n = waves::import_waves_json(draft_.waves, wave_json_buf_, err);
         if (n >= 0) {
-            engine_.save_config(draft_, false);
+            commit_config_section([&](AppConfig& c) { c.waves = draft_.waves; }, false);
             show_toast("已导入 " + std::to_string(n) + " 条波形");
         } else {
             show_toast("导入失败：" + err, true);
@@ -782,7 +849,7 @@ void DesktopUI::render_waves(const EngineSnapshot&) {
             if (wave_freq_ >= 10.0f) e.freq = (double)wave_freq_;
             e.peak = (double)wave_peak_;
             draft_.waves.entries[nm] = std::move(e);
-            engine_.save_config(draft_, false);
+            commit_config_section([&](AppConfig& c) { c.waves = draft_.waves; }, false);
             show_toast("已保存波形：" + nm);
         }
     }
@@ -798,7 +865,7 @@ void DesktopUI::render_waves(const EngineSnapshot&) {
         auto it = draft_.waves.entries.find(wave_name_);
         if (it != draft_.waves.entries.end()) {
             draft_.waves.entries.erase(it);
-            engine_.save_config(draft_, false);
+            commit_config_section([&](AppConfig& c) { c.waves = draft_.waves; }, false);
             show_toast("已删除自定义波形");
         } else {
             show_toast("未找到该自定义波形", true);
@@ -832,6 +899,7 @@ void DesktopUI::render_bridge() {
             std::string err;
             if (deploy_mdl3_mod(utf8_to_wide(diag_.mdl3.local_addon_src),
                                 utf8_to_wide(diag_.mdl3.mods_dir), err)) {
+                engine_.refresh_mdl3_env();
                 reload_bridge_diag();
                 show_toast("已部署 hd2coyote (含 HD2Data 源) 到 MDL3 Mods 目录，重启游戏生效");
             } else {
@@ -921,7 +989,7 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
     }
     ImGui::Spacing();
     if (ImGui::Button("保存事件源配置")) {
-        engine_.save_config(draft_, true);
+        commit_config_section([&](AppConfig& c) { c.sources = draft_.sources; }, true);
         show_toast("事件源配置已保存，已停止旧检测（需重新启动与武装）");
     }
     ImGui::SameLine();
@@ -962,8 +1030,8 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
             vision_box_[2] = got->w;
             vision_box_[3] = got->h;
             draft_.vision.hp_bar = *got;
-            draft_.vision.brightness = vision_bright_;
-            engine_.save_config(draft_, false);
+            draft_.vision.brightness = safe_clamp((double)vision_bright_, 0.0, 255.0, draft_.vision.brightness);
+            commit_config_section([&](AppConfig& c) { c.vision = draft_.vision; }, false);
             double hp = 0.0;
             if (SourceManager::sample_hp_bar_gdi(*got, vision_bright_, hp)) {
                 char buf[128];
@@ -986,23 +1054,35 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
 
     auto start_picker = [&](int delay_sec) {
         if (picking_region_.exchange(true)) return;
+        if (picker_thread_.joinable()) picker_thread_.join();
+        picker_cancel_.store(false);
         if (delay_sec > 0) {
             pick_countdown_end_.store(monotonic_now() + (double)delay_sec);
         } else {
             pick_countdown_end_.store(0.0);
         }
-        std::thread([this, delay_sec]() {
-            if (delay_sec > 0) Sleep((DWORD)(delay_sec * 1000));
+        picker_thread_ = std::thread([this, delay_sec]() {
+            if (delay_sec > 0) {
+                int remaining_ms = delay_sec * 1000;
+                while (remaining_ms > 0 && !picker_cancel_.load()) {
+                    Sleep(50);
+                    remaining_ms -= 50;
+                }
+            }
             pick_countdown_end_.store(0.0);
+            if (picker_cancel_.load()) {
+                picking_region_.store(false);
+                return;
+            }
             Box chosen{};
             bool ok = pick_screen_region_interactive(chosen);
-            {
+            if (!picker_cancel_.load()) {
                 std::lock_guard<std::mutex> lk(pick_mu_);
                 if (ok) picked_box_ = chosen;
                 else pick_cancelled_ = true;
             }
             picking_region_.store(false);
-        }).detach();
+        });
     };
 
     bool busy = picking_region_.load();
@@ -1045,9 +1125,9 @@ void DesktopUI::render_sources(const EngineSnapshot& snap) {
     ImGui::SameLine();
     if (ImGui::Button("保存视觉区域")) {
         draft_.vision.hp_bar = Box{vision_box_[0], vision_box_[1], vision_box_[2], vision_box_[3]};
-        draft_.vision.brightness = vision_bright_;
-        engine_.save_config(draft_, false);
-        show_toast("已保存 HUD 视觉区域");
+        draft_.vision.brightness = safe_clamp((double)vision_bright_, 0.0, 255.0, draft_.vision.brightness);
+        commit_config_section([&](AppConfig& c) { c.vision = draft_.vision; }, false);
+        show_toast("已保存 HUD 视觉区域（检测运行中即时生效）");
     }
     if (!vision_test_msg_.empty()) {
         ImGui::SameLine();
@@ -1142,7 +1222,7 @@ void DesktopUI::render_settings(const EngineSnapshot& snap, bool& dark_mode_out)
     ImGui::SetNextItemWidth(dp(240));
     if (ImGui::Combo("应用主题", &ti, themes, 3)) {
         draft_.ui.theme = vals[ti];
-        engine_.save_config(draft_, false);
+        commit_config_section([&](AppConfig& c) { c.ui.theme = draft_.ui.theme; }, false);
         apply_theme(draft_.ui.theme, dark_mode_out);
     }
     ImGui::EndChild();
@@ -1183,7 +1263,7 @@ void DesktopUI::render_settings(const EngineSnapshot& snap, bool& dark_mode_out)
     bridge_draft_.port = std::clamp(bridge_draft_.port, 1024, 65535);
     float iv = (float)bridge_draft_.interval;
     ImGui::SetNextItemWidth(dp(260));
-    if (ImGui::InputFloat("上报间隔（秒）", &iv, 0.02f, 0.1f, "%.2f")) bridge_draft_.interval = std::clamp((double)iv, 0.02, 5.0);
+    if (ImGui::InputFloat("上报间隔（秒）", &iv, 0.02f, 0.1f, "%.2f")) bridge_draft_.interval = safe_clamp((double)iv, 0.02, 5.0, bridge_draft_.interval);
 
     ImGui::Spacing();
     if (ImGui::Button("写入桥配置（自动备份 .bak）")) {
@@ -1217,8 +1297,13 @@ void DesktopUI::render_settings(const EngineSnapshot& snap, bool& dark_mode_out)
     if (!snap.update_result.release_url.empty()) {
         ImGui::SameLine();
         if (ImGui::Button("打开发布页")) {
-            ShellExecuteW(nullptr, L"open", utf8_to_wide(snap.update_result.release_url).c_str(),
-                          nullptr, nullptr, SW_SHOWNORMAL);
+            const auto& u = snap.update_result.release_url;
+            if (u.rfind("https://github.com/", 0) == 0 || u.rfind("https://", 0) == 0) {
+                ShellExecuteW(nullptr, L"open", utf8_to_wide(u).c_str(),
+                              nullptr, nullptr, SW_SHOWNORMAL);
+            } else {
+                show_toast("拒绝打开非 HTTPS 链接", true);
+            }
         }
     }
     ImGui::EndChild();
@@ -1285,6 +1370,7 @@ bool DesktopUI::render(bool& dark_mode_out) {
         if (ImGui::Button("确认移除", ImVec2(dp(110), 0))) {
             std::string err;
             if (undeploy_mdl3_mod(utf8_to_wide(diag_.mdl3.mods_dir), err)) {
+                engine_.refresh_mdl3_env();
                 reload_bridge_diag();
                 show_toast("已撤销部署（移除了 hd2coyote 桥 Mod），重启游戏后生效");
             } else {
@@ -1307,12 +1393,12 @@ bool DesktopUI::render(bool& dark_mode_out) {
     if (ImGui::BeginPopupModal("确认关闭程序", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("关闭程序前会先请求归零输出、解除武装并断开设备连接。\n确认退出吗？");
         ImGui::Spacing();
-        if (ImGui::Button("确认关闭", ImVec2(110, 0))) {
+        if (ImGui::Button("确认关闭", ImVec2(dp(110), 0))) {
             request_quit_ = true;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("取消", ImVec2(90, 0))) {
+        if (ImGui::Button("取消", ImVec2(dp(90), 0))) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

@@ -24,26 +24,30 @@ return function(H)
         end
         if ffi_ready then return true end
         local ok, err = pcall(function()
-            -- 私有名 + __asm__ 别名：整个游戏只有一份 cdef，共享名会和其他 mod 打架
-            ffi.cdef[[
-                void* Hd2Coyote_GetModuleHandleA(const char* name) __asm__("GetModuleHandleA");
-                unsigned long long Hd2Coyote_socket(int af, int type, int protocol) __asm__("socket");
-                int Hd2Coyote_sendto(unsigned long long s, const char* buf, int len, int flags,
-                                     const void* to, int tolen) __asm__("sendto");
-                typedef struct {
-                    void*    BaseAddress;
-                    void*    AllocationBase;
-                    uint32_t AllocationProtect;
-                    uint32_t __pad1;
-                    uint64_t RegionSize;
-                    uint32_t State;
-                    uint32_t Protect;
-                    uint32_t Type;
-                    uint32_t __pad2;
-                } Hd2CoyoteMBI;
-                size_t Hd2Coyote_VirtualQuery(const void* addr, Hd2CoyoteMBI* buf, size_t len)
-                    __asm__("VirtualQuery");
-            ]]
+            -- 私有名 + __asm__ 别名：整个游戏只有一份 cdef，共享名会和其他 mod 打架；
+            -- 同一 LuaJIT VM 重载时先探测结构体是否已定义，避免重定义报错
+            local has_mbi = pcall(ffi.typeof, 'Hd2CoyoteMBI')
+            if not has_mbi then
+                ffi.cdef[[
+                    void* Hd2Coyote_GetModuleHandleA(const char* name) __asm__("GetModuleHandleA");
+                    unsigned long long Hd2Coyote_socket(int af, int type, int protocol) __asm__("socket");
+                    int Hd2Coyote_sendto(unsigned long long s, const char* buf, int len, int flags,
+                                         const void* to, int tolen) __asm__("sendto");
+                    typedef struct Hd2CoyoteMBI {
+                        void*    BaseAddress;
+                        void*    AllocationBase;
+                        uint32_t AllocationProtect;
+                        uint32_t __pad1;
+                        uint64_t RegionSize;
+                        uint32_t State;
+                        uint32_t Protect;
+                        uint32_t Type;
+                        uint32_t __pad2;
+                    } Hd2CoyoteMBI;
+                    size_t Hd2Coyote_VirtualQuery(const void* addr, Hd2CoyoteMBI* buf, size_t len)
+                        __asm__("VirtualQuery");
+                ]]
+            end
             K32 = ffi.load('kernel32')
             WS2 = ffi.load('ws2_32')
         end)
@@ -96,11 +100,15 @@ return function(H)
 
     function M.read(addr, n)
         if not addr or addr == 0 or not n or n <= 0 then return nil end
-        if ffi_ready and not M.range_readable(addr, n) then
-            M.last_reject = 'range'
-            return nil
+        if ffi_ready then
+            if not M.range_readable(addr, n) then
+                M.last_reject = 'range'
+                return nil
+            end
+            return compat.read(addr, n, H.ctx)
         end
-        return compat.read(addr, n, H.ctx)
+        -- 若 ffi 存在但初始化/VirtualQuery 不可用，严禁回退到无保护的裸 ffi.string，仅允许走安全 ctx.read
+        return compat.ctx_read(addr, n, H.ctx)
     end
 
     function M.reader(base)

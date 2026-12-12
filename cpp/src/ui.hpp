@@ -7,12 +7,14 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace hd2 {
 
 class DesktopUI {
 public:
     explicit DesktopUI(ControllerEngine& engine);
+    ~DesktopUI();
 
     // Returns true while the app should keep running; false when user confirms shutdown.
     bool render(bool& dark_mode_out);
@@ -37,6 +39,13 @@ private:
     void sync_forms_from_config();
     void reload_bridge_diag();
 
+    template <typename Fn>
+    void commit_config_section(Fn&& apply_fn, bool restart_needed) {
+        AppConfig live = engine_.config_copy();
+        apply_fn(live);
+        engine_.save_config(live, restart_needed);
+    }
+
     void render_top_bar(const EngineSnapshot& snap, bool& dark_mode_out);
     void render_home(const EngineSnapshot& snap);
     void render_device(const EngineSnapshot& snap);
@@ -54,6 +63,8 @@ private:
     bool open_undeploy_modal_ = false;
     std::string applied_theme_;
     bool is_dark_ = false;
+    bool cached_sys_dark_ = false;
+    double cached_sys_dark_t_ = -100.0;
     float dpi_scale_ = 1.0f;
     float applied_dpi_ = 0.0f;
 
@@ -88,8 +99,10 @@ private:
     float vision_bright_ = 165.0f;
     std::string vision_test_msg_;
     std::atomic<bool> picking_region_{false};
+    std::atomic<bool> picker_cancel_{false};
     std::atomic<double> pick_countdown_end_{0.0};
     std::mutex pick_mu_;
+    std::thread picker_thread_;
     std::optional<Box> picked_box_;
     bool pick_cancelled_ = false;
 

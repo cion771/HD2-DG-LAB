@@ -141,6 +141,11 @@ double SafetyGuard::session_seconds() const {
 
 void SafetyGuard::arm() {
     std::lock_guard<std::recursive_mutex> lk(mu_);
+    if (std::isfinite(cfg_.max_session_seconds) && cfg_.max_session_seconds > 0.0 &&
+        session_seconds_ >= cfg_.max_session_seconds) {
+        session_seconds_ = 0.0;
+        log_info("SafetyGuard: 重新武装时已自动重置会话累计时长");
+    }
     armed_ = true;
     mute_reason_.clear();
     log_info("SafetyGuard: 已武装，允许输出");
@@ -170,8 +175,13 @@ void SafetyGuard::silence() {
 double SafetyGuard::effective_pct(double pct, double channel_multiplier) const {
     std::lock_guard<std::recursive_mutex> lk(mu_);
     if (!armed_) return 0.0;
+    if (!std::isfinite(pct) || !std::isfinite(channel_multiplier) ||
+        !std::isfinite(cfg_.master_multiplier) || !std::isfinite(cfg_.max_pct)) {
+        return 0.0;
+    }
     double v = std::max(0.0, pct) * std::max(0.0, cfg_.master_multiplier) * std::max(0.0, channel_multiplier);
-    return std::min(v, std::max(0.0, cfg_.max_pct));
+    double max_p = std::clamp(cfg_.max_pct, 0.0, 100.0);
+    return std::min(v, max_p);
 }
 
 int SafetyGuard::strength_for(double pct, int channel_limit, const std::string& channel) const {
@@ -179,17 +189,29 @@ int SafetyGuard::strength_for(double pct, int channel_limit, const std::string& 
     if (!armed_) return 0;
     double ch_mul = (channel == "B") ? cfg_.channel_b_multiplier : cfg_.channel_a_multiplier;
     double eff = effective_pct(pct, ch_mul);
-    if (eff <= 0.0 || channel_limit <= 0) return 0;
+    if (!std::isfinite(eff) || eff <= 0.0 || channel_limit <= 0) return 0;
     int raw = (int)std::lround((eff / 100.0) * (double)channel_limit);
     int cap = std::min(channel_limit, std::clamp(cfg_.max_absolute, 0, 200));
     return std::clamp(raw, 0, cap);
 }
 
 bool SafetyGuard::record_output_time(double dt_seconds) {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
-    if (dt_seconds > 0.0) session_seconds_ += dt_seconds;
-    if (cfg_.max_session_seconds > 0.0 && session_seconds_ >= cfg_.max_session_seconds) {
-        trip("已达到单次会话累计输出上限");
+    bool tripped = false;
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu_);
+        if (std::isfinite(dt_seconds) && dt_seconds > 0.0) {
+            session_seconds_ += dt_seconds;
+        }
+        if (std::isfinite(cfg_.max_session_seconds) && cfg_.max_session_seconds > 0.0 &&
+            session_seconds_ >= cfg_.max_session_seconds) {
+            armed_ = false;
+            mute_reason_ = "已达到单次会话累计输出上限";
+            tripped = true;
+        }
+    }
+    if (tripped) {
+        log_warn("SafetyGuard: 已解除武装 - 已达到单次会话累计输出上限");
+        silence();
         return false;
     }
     return true;

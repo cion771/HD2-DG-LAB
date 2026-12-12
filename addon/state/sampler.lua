@@ -81,7 +81,10 @@ return function(H)
             { 'dead', st.dead },
             { 'build', m.build }, { 'profile', m.profile }, { 'mode', m.mode },
         }
-        if st.life then payload[#payload + 1] = { 'life', st.life } end
+        local life = st.life
+        if not life and st.downed == 1 then life = 'downed' end
+        if life then payload[#payload + 1] = { 'life', life } end
+        if st.downed ~= nil then payload[#payload + 1] = { 'downed', st.downed } end
         if type(st.effects) == 'table' and #st.effects > 0 then
             payload[#payload + 1] = { 'effects', st.effects }
         end

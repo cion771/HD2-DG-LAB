@@ -43,6 +43,9 @@ struct EngineSnapshot {
     int output_b = 0;
     double current_pct = 0.0;
     double session_seconds = 0.0;
+    double safety_max_pct = 30.0;
+    int safety_max_absolute = 40;
+    double safety_max_session_seconds = 0.0;
 
     std::optional<double> hp;
     std::string life;                     // "alive" | "downed" | "dead"
@@ -77,6 +80,8 @@ public:
     bool start_detection(std::string& err);
     void stop_all(const std::string& reason = "用户停止");
     void arm();
+    void reset_session_time();
+    void refresh_mdl3_env();
     void trip(const std::string& reason = "急停");
     void toggle_detection_hotkey(const std::string& key);
 
@@ -97,15 +102,21 @@ private:
         double pct = 0.0;
         std::string channel;
         int priority = 0;
+        std::vector<std::string> units;
+        double repeat_ms = 0.0;
+        double next_repeat = 0.0;
     };
 
-    void setup_hotkeys_locked();
+    std::map<std::string, HotkeyWatcher::Callback> make_hotkey_bindings_locked();
+    void apply_hotkeys(const std::map<std::string, HotkeyWatcher::Callback>& bindings);
     void on_sample(const StateSample& sample);
     void on_event(const Event& ev);
     void dispatch_action(const Action& act, double now);
     void tick_loop();
     void note_event_locked(const std::string& text);
-    void rebuild_device_locked();
+    std::shared_ptr<Device> detach_and_rebuild_device_locked();
+    void reset_telemetry_locked();
+    void clear_output_state_locked();
 
     std::filesystem::path config_path_;
     std::filesystem::path data_dir_;
@@ -113,7 +124,7 @@ private:
 
     mutable std::recursive_mutex mu_;
     AppConfig cfg_;
-    std::unique_ptr<Device> device_;
+    std::shared_ptr<Device> device_;
     SafetyGuard safety_;
     EventTrackers trackers_;
     RuleEngine rules_;
@@ -125,6 +136,7 @@ private:
     bool detecting_ = false;
     bool paused_by_hotkey_ = false;
     bool closed_ = false;
+    bool stream_timed_out_ = false;
 
     std::optional<double> last_hp_;
     std::string last_life_;
@@ -133,6 +145,9 @@ private:
     bool was_downed_ = false;
     std::string active_source_;
     double last_sample_t_ = 0.0;
+    double last_low_health_t_ = 0.0;
+    double cur_pct_a_ = 0.0;
+    double cur_pct_b_ = 0.0;
     double current_pct_ = 0.0;
     int last_out_a_ = 0;
     int last_out_b_ = 0;
@@ -141,8 +156,13 @@ private:
     std::optional<ActivePulse> active_b_;
     std::deque<std::string> recent_events_;
 
+    mutable Mdl3Environment cached_mdl3_env_;
+    mutable double cached_mdl3_env_t_ = -100.0;
+
     UpdateResult update_res_;
     std::atomic<bool> checking_update_{false};
+    std::mutex update_thread_mu_;
+    std::thread update_thread_;
 
     std::atomic<bool> stop_tick_{false};
     std::thread tick_thread_;

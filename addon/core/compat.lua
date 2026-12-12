@@ -69,8 +69,8 @@ return function(H)
         return nil
     end
 
-    --- 读内存：MDL3 原生 ctx.read 优先，ffi 兜底
-    function M.read(addr, n, ctx)
+    --- 仅通过 MDL3 原生 ctx.read 读取（绝不触发裸 FFI）
+    function M.ctx_read(addr, n, ctx)
         if not addr or addr == 0 or not n or n <= 0 then return nil end
         if ctx and type(ctx.read) == 'function' then
             local ok, v = pcall(ctx.read, addr, n)
@@ -80,6 +80,13 @@ return function(H)
                 return bytes
             end
         end
+        return nil
+    end
+
+    --- 读内存：MDL3 原生 ctx.read 优先，ffi 兜底
+    function M.read(addr, n, ctx)
+        local bytes = M.ctx_read(addr, n, ctx)
+        if bytes then return bytes end
         local ffi = M.ffi()
         if ffi then
             local ok, s = pcall(function()
@@ -107,9 +114,12 @@ return function(H)
         local ffi = M.ffi()
         if ffi then
             pcall(ffi.cdef, [[
-                void* GetModuleHandleA(const char* lpModuleName);
+                void* Hd2Coyote_GetModuleHandleA(const char* lpModuleName) __asm__("GetModuleHandleA");
             ]])
-            local ok, h = pcall(function() return ffi.C.GetModuleHandleA(name) end)
+            local ok, h = pcall(function()
+                local k32 = ffi.load('kernel32')
+                return k32.Hd2Coyote_GetModuleHandleA(name)
+            end)
             local base = ok and to_int(h) or nil
             if base and base > 0 then
                 M.base_backend = 'ffi'

@@ -13,7 +13,7 @@
 
 ---
 
-## 核心特性（v0.9.0）
+## 核心特性（v0.9.7）
 
 | 模块 | 说明 |
 | --- | --- |
@@ -36,7 +36,7 @@
         │  %LOCALAPPDATA%\hd2coyote\bridge_state.json（默认无 FFI 出口）
         │  或 UDP 127.0.0.1:47777
         ▼
-HD2-DG-LAB-0.9.0-cpp.exe（纯原生 C++20 引擎 + DirectX 11 Dear ImGui 界面）
+HD2-DG-LAB-0.9.7-cpp.exe（纯原生 C++20 引擎 + DirectX 11 Dear ImGui 界面）
         │  事件判定（伤害合并 / 状态上升沿）→ 规则与波形 → 惩罚累积 → 双重安全限幅
         ▼
 内置 RFC 6455 WebSocket 服务端（默认端口 9999，本机矢量二维码）
@@ -51,7 +51,7 @@ DG-LAB App ── 蓝牙 ── 郊狼 Coyote 3.0
 
 ### 1. 下载与启动桌面端
 
-1. 前往 [Releases](https://github.com/cion771/HD2-DG-LAB/releases/latest) 下载 `HD2-DG-LAB-0.9.0-cpp.exe`（Windows 10/11 x64，双击即用，无需安装任何运行环境）。
+1. 前往 [Releases](https://github.com/cion771/HD2-DG-LAB/releases/latest) 下载 `HD2-DG-LAB-0.9.7-cpp.exe`（Windows 10/11 x64，双击即用，无需安装任何运行环境）。
 2. 首次启动默认**未武装、未开始检测、不输出**。
 3. 先在 **「设备」** 页将设备类型切为 **Mock（不连接硬件）** 并保存，点击 **「启动设备服务」**，回到 **「概览」** 页点击 **「开始检测」** 与 **「重新武装」**，并在 **「事件源」** 页使用手动注入器（受伤 / 异常状态 / 倒地 / 阵亡）确认模拟输出与急停（**F12**）正常。
 
@@ -62,11 +62,11 @@ DG-LAB App ── 蓝牙 ── 郊狼 Coyote 3.0
 以下两种安装方式**任选其一**：
 
 - **方式 A（推荐，本地散装 Mod）**
-  - 从 Release 下载 `HD2-Coyote-0.9.0-local.zip`，将解压出的 `hd2coyote/` 文件夹放入 `C:\ProgramData\MDL\Helldivers2\Mods\`（旧版 `%LOCALAPPDATA%\MDL\Helldivers2\Mods\` 同样兼容）。
+  - 从 Release 下载 `HD2-Coyote-0.9.7-local.zip`，将解压出的 `hd2coyote/` 文件夹放入 `C:\ProgramData\MDL\Helldivers2\Mods\`（旧版 `%LOCALAPPDATA%\MDL\Helldivers2\Mods\` 同样兼容）。
   - 如果你从源码目录运行桌面端，也可直接在 **「游戏桥」** 页点击 **「一键部署 / 更新到 MDL3 Mods 目录」**。
   - 启动游戏后可在 `ESC → MDL3 设置` 中直接调整 `mode`、`source` 与 `transport`。
 - **方式 B（Arsenal 导入包）**
-  - 从 Release 下载 `HD2-Coyote-0.9.0.zip`，在 Arsenal 中导入、勾选并点击 **Deploy**（确保 MDL3 本身位于最高优先级 / 最后部署）。
+  - 从 Release 下载 `HD2-Coyote-0.9.7.zip`，在 Arsenal 中导入、勾选并点击 **Deploy**（确保 MDL3 本身位于最高优先级 / 最后部署）。
 
 **逐级验证建议（保持 Mock 且未武装）**：
 1. 桥默认档位为 `safe`（只写日志、不读游戏、不发包）。
@@ -151,7 +151,6 @@ py -3 -m unittest tests.test_version tests.test_bridge_file_source -v
 | 游戏内桥配置与状态 | `%LOCALAPPDATA%\hd2coyote\` | `bridge_config.lua`、`bridge_state.json`、`STATUS`、`bridge.log` |
 | MDL3 本地 Mod 目录 | `C:\ProgramData\MDL\Helldivers2\Mods\hd2coyote\` | MDL3 3.0.0-dev.47+ 默认路径 |
 | 游戏桥 UDP | `127.0.0.1:47777` | 仅本机回环 |
-| 本地 HTTP 事件源 | `127.0.0.1:47778` (`POST /event`) | 仅本机回环（需在事件源页手动启用） |
 | DG-LAB WebSocket | `0.0.0.0:9999` | 供同一可信局域网内手机扫码连接，切勿映射到公网 |
 
 - 仅在用户主动点击「检查更新」时通过 WinHTTP 访问 GitHub Releases API，绝不自动下载或覆盖文件，无遥测、无 CDN。

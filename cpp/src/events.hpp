@@ -49,6 +49,7 @@ struct StateSample {
     double death_score = 0.0;
     std::string life;                     // "alive" | "downed" | "dead"
     std::vector<std::string> effects;     // HD2Data buffs: bleed, fire, acid, toxic_gas, electric, ...
+    bool has_effects = false;             // true only for sources carrying buff semantics (e.g. mdl3)
     std::string build_tag;                // e.g. "HD2Data" | "game.dll" | "mock"
     std::string source;
     std::vector<std::string> slot_names;

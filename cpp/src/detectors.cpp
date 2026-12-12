@@ -188,4 +188,9 @@ std::vector<Event> EventTrackers::process(const StateSample& sample) {
     return events;
 }
 
+std::vector<Event> EventTrackers::flush_due(double now) {
+    if (death_.dead()) return {};
+    return health_.flush_due(now, false);
+}
+
 } // namespace hd2

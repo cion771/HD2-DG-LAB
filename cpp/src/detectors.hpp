@@ -15,10 +15,11 @@ public:
     void reset();
     void ignore_damage_for(double seconds, double now);
     std::vector<Event> update(std::optional<double> hp, double now);
+    std::vector<Event> flush_due(double now, bool force = false);
+    bool low() const { return low_; }
 
 private:
     void clear_pending();
-    std::vector<Event> flush_due(double now, bool force = false);
 
     DetectConfig cfg_;
     std::optional<double> prev_;
@@ -63,9 +64,11 @@ public:
     void reconfigure(const AppConfig& cfg);
     void reset();
     bool dead() const { return death_.dead(); }
+    bool low_health() const { return health_.low(); }
     const std::vector<bool>& active_limbs() const { return injury_.active(); }
 
     std::vector<Event> process(const StateSample& sample);
+    std::vector<Event> flush_due(double now);
 
 private:
     AppConfig cfg_;

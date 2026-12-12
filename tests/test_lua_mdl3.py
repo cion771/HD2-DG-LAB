@@ -433,6 +433,64 @@ class TestMdl3Bridge(unittest.TestCase):
         self.assertFalse(bool(self.rt.eval("SUBSCRIBED_EVENTS.entity_zone_damaged")))
         self.rt.execute("SRC60.shutdown()")
 
+    def test_delayed_hd2data_mount_triggers_after_2s(self) -> None:
+        """HD2Data 晚于 mod 加载时，2 秒后延迟自动挂载必须触发并开始产出状态。"""
+        self.write_config(mode="live", source="hd2data", transport="file", interval=0.05)
+        self.rt.execute("_G.HD2Data = nil")
+        self.load_mod()
+        # 初期无 HD2Data，不应产出 state
+        self.tick(5, dt=0.05)
+        path = self.dir / "bridge_state.json"
+        if path.exists():
+            self.assertNotEqual(json.loads(path.read_text(encoding="utf-8").strip()).get("ev"), "state")
+
+        # 2.5 秒后 HD2Data 就绪，继续 tick 必须延迟挂载成功
+        self.rt.execute(r"""
+            _G.HD2Data = {
+                version = '0.7.5',
+                ready = function() return true end,
+                state = function() return 'ready', nil end,
+                build = function() return { build = '2026-12-11', status = 'supported' } end,
+                mission = function() return { in_mission = true, epoch = 1, now = NOW } end,
+                events = function() return { 'mission_started', 'entity_damaged', 'entity_zone_damaged', 'entity_died' } end,
+                on = function() return { unsubscribe = function() end } end,
+                player = function() return { entity = 88, health = 65, health_max = 100, life = 'alive', alive = true } end,
+                buffs = function() return { players = {} } end,
+                zones = function() return {} end,
+            }
+            NOW = NOW + 2.5
+        """)
+        self.tick(5, dt=0.05)
+        self.assertTrue(path.exists())
+        pkt = json.loads(path.read_text(encoding="utf-8").strip())
+        self.assertEqual(pkt["ev"], "state")
+        self.assertEqual(pkt["hp"], 65)
+
+    def test_mdl3_default_settings_do_not_override_file_and_on_setting_works(self) -> None:
+        """bridge_config.lua 的 live 配置不得被 MDL3 菜单默认值 safe 覆盖，且 on_setting 实时生效。"""
+        self.write_config(mode="live", mock=True, transport="udp", interval=0.05)
+        self.rt.execute(f"mod = load_mod('{self.addon_dir}', {{ mode = 'safe', enabled = true }})")
+        self.tick(10, dt=0.05)
+        states_before = [p for p in self.sent() if p.get("ev") == "state"]
+        self.assertGreater(len(states_before), 0, "bridge_config.lua 的 live 不应被默认 safe 覆盖")
+
+        # 游戏内 on_setting 关闭 enabled 后，不再发新 state
+        self.rt.execute("mod.on_setting(nil, 'enabled', false)")
+        count_before = len([p for p in self.sent() if p.get("ev") == "state"])
+        self.tick(10, dt=0.05)
+        count_after = len([p for p in self.sent() if p.get("ev") == "state"])
+        self.assertEqual(count_after, count_before, "on_setting(enabled=false) 必须立即停止状态上报")
+
+    def test_bridge_config_lua_is_sandboxed(self) -> None:
+        """bridge_config.lua 在空环境沙箱执行，无法访问 _G / os 等全局。"""
+        (self.dir / "bridge_config.lua").write_text(
+            "PWNED = (os ~= nil); return { config = { mode = 'live' } }\n",
+            encoding="utf-8",
+        )
+        self.rt.execute("PWNED = nil; CFG = load_module(ADDON_DIR, 'core/config', {}); CFG.init(nil)")
+        self.assertIsNone(self.rt.eval("PWNED"), "沙箱内不得写入外部全局 _G")
+        self.assertEqual(self.rt.eval("CFG.get('mode')"), "live")
+
 
 if __name__ == "__main__":
     unittest.main()

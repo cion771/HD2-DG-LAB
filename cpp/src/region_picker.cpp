@@ -13,10 +13,13 @@ struct PickerState {
     int vx = 0, vy = 0, vw = 0, vh = 0;
     HDC mem_orig = nullptr;
     HBITMAP bmp_orig = nullptr;
+    HGDIOBJ old_orig = nullptr;
     HDC mem_dim = nullptr;
     HBITMAP bmp_dim = nullptr;
+    HGDIOBJ old_dim = nullptr;
     HDC mem_back = nullptr;
     HBITMAP bmp_back = nullptr;
+    HGDIOBJ old_back = nullptr;
 
     bool dragging = false;
     POINT start_pt{0, 0};
@@ -147,6 +150,19 @@ LRESULT CALLBACK PickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 return 0;
             }
             break;
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+        case WM_KILLFOCUS:
+            if (st && !st->confirmed && !st->cancelled) {
+                if (st->dragging) {
+                    st->dragging = false;
+                    ReleaseCapture();
+                }
+                st->cancelled = true;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
         case WM_PAINT:
             paint_overlay(hwnd, st);
             return 0;
@@ -157,7 +173,8 @@ LRESULT CALLBACK PickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-bool create_dimmed_copy(HDC screen_dc, HBITMAP src_bmp, int w, int h, HDC& out_dc, HBITMAP& out_bmp) {
+bool create_dimmed_copy(HDC screen_dc, HBITMAP src_bmp, int w, int h,
+                        HDC& out_dc, HBITMAP& out_bmp, HGDIOBJ& out_old) {
     out_dc = CreateCompatibleDC(screen_dc);
     if (!out_dc) return false;
     BITMAPINFO bi{};
@@ -171,8 +188,9 @@ bool create_dimmed_copy(HDC screen_dc, HBITMAP src_bmp, int w, int h, HDC& out_d
     void* bits = nullptr;
     out_bmp = CreateDIBSection(out_dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (!out_bmp || !bits) return false;
-    SelectObject(out_dc, out_bmp);
+    out_old = SelectObject(out_dc, out_bmp);
 
+    // Per Win32 GetDIBits contract, src_bmp must NOT be selected into any DC here.
     if (!GetDIBits(out_dc, src_bmp, 0, (UINT)h, bits, &bi, DIB_RGB_COLORS)) {
         return false;
     }
@@ -207,10 +225,16 @@ bool pick_screen_region_interactive(Box& out_box) {
 
     bool ok = st.mem_orig && st.bmp_orig && st.mem_back && st.bmp_back;
     if (ok) {
-        SelectObject(st.mem_orig, st.bmp_orig);
-        SelectObject(st.mem_back, st.bmp_back);
+        st.old_orig = SelectObject(st.mem_orig, st.bmp_orig);
+        st.old_back = SelectObject(st.mem_back, st.bmp_back);
         BitBlt(st.mem_orig, 0, 0, st.vw, st.vh, screen_dc, st.vx, st.vy, SRCCOPY);
-        ok = create_dimmed_copy(screen_dc, st.bmp_orig, st.vw, st.vh, st.mem_dim, st.bmp_dim);
+        // Deselect bmp_orig before passing it to GetDIBits (Win32 requirement)
+        SelectObject(st.mem_orig, st.old_orig);
+        st.old_orig = nullptr;
+        ok = create_dimmed_copy(screen_dc, st.bmp_orig, st.vw, st.vh, st.mem_dim, st.bmp_dim, st.old_dim);
+        if (ok) {
+            st.old_orig = SelectObject(st.mem_orig, st.bmp_orig);
+        }
     }
     ReleaseDC(nullptr, screen_dc);
 
@@ -246,10 +270,16 @@ bool pick_screen_region_interactive(Box& out_box) {
         UnregisterClassW(cls_name, hInst);
     }
 
+    // Restore original GDI objects BEFORE deleting bitmaps and DCs to prevent GDI leaks
+    if (st.mem_dim && st.old_dim) SelectObject(st.mem_dim, st.old_dim);
     if (st.bmp_dim) DeleteObject(st.bmp_dim);
     if (st.mem_dim) DeleteDC(st.mem_dim);
+
+    if (st.mem_back && st.old_back) SelectObject(st.mem_back, st.old_back);
     if (st.bmp_back) DeleteObject(st.bmp_back);
     if (st.mem_back) DeleteDC(st.mem_back);
+
+    if (st.mem_orig && st.old_orig) SelectObject(st.mem_orig, st.old_orig);
     if (st.bmp_orig) DeleteObject(st.bmp_orig);
     if (st.mem_orig) DeleteDC(st.mem_orig);
 

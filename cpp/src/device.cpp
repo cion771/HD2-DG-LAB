@@ -20,6 +20,10 @@ namespace {
 
 inline constexpr const char* QR_PREFIX = "https://www.dungeon-lab.com/app-download.php#DGLAB-SOCKET#";
 inline constexpr size_t SAFE_FRAME_CHARS = 1880;
+inline constexpr size_t MAX_HTTP_HEADER_BYTES = 8192;
+inline constexpr uint64_t MAX_WS_PAYLOAD_BYTES = 65536;
+inline constexpr size_t MAX_RECV_BUF_BYTES = 131072;
+inline constexpr size_t MAX_WS_CLIENTS = 8;
 
 void ensure_wsa() {
     static std::once_flag flag;
@@ -112,37 +116,79 @@ std::string cmd_pulse(const std::string& ch, const std::vector<std::string>& uni
     return out;
 }
 
-void send_all(SOCKET s, const char* data, size_t len) {
+// Non-blocking aware send_all: waits on WSAEWOULDBLOCK up to a short deadline, returns false on failure
+bool send_all(SOCKET s, const char* data, size_t len) {
     size_t sent = 0;
+    double deadline = monotonic_now() + 0.5;
     while (sent < len) {
-        int n = send(s, data + sent, (int)(len - sent), 0);
-        if (n <= 0) break;
-        sent += (size_t)n;
+        int chunk = (int)std::min<size_t>(len - sent, 65536);
+        int n = send(s, data + sent, chunk, 0);
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
+        }
+        int werr = WSAGetLastError();
+        if (n == SOCKET_ERROR && werr == WSAEWOULDBLOCK) {
+            double rem = deadline - monotonic_now();
+            if (rem <= 0.0) return false;
+            fd_set wfds;
+            FD_ZERO(&wfds);
+            FD_SET(s, &wfds);
+            timeval tv{};
+            tv.tv_sec = (long)rem;
+            tv.tv_usec = (long)((rem - (double)tv.tv_sec) * 1000000.0);
+            if (select(0, nullptr, &wfds, nullptr, &tv) <= 0) return false;
+            continue;
+        }
+        return false;
     }
+    return true;
+}
+
+std::string json_str_field(const nlohmann::json& j, const char* key, const std::string& def = {}) {
+    if (!j.is_object() || !j.contains(key) || !j[key].is_string()) return def;
+    return j[key].get<std::string>();
 }
 
 } // namespace
 
 std::string detect_lan_ip() {
-    ensure_wsa();
-    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == INVALID_SOCKET) return "127.0.0.1";
-    sockaddr_in dst{};
-    dst.sin_family = AF_INET;
-    dst.sin_port = htons(80);
-    inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
-    std::string result = "127.0.0.1";
-    if (connect(s, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) == 0) {
-        sockaddr_in local{};
-        int len = sizeof(local);
-        if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &len) == 0) {
-            char ip[INET_ADDRSTRLEN]{};
-            if (inet_ntop(AF_INET, &local.sin_addr, ip, sizeof(ip))) {
-                result = ip;
-            }
+    static std::mutex cache_mu;
+    static std::string cached_ip = "127.0.0.1";
+    static double cached_t = -100.0;
+
+    double now = monotonic_now();
+    {
+        std::lock_guard<std::mutex> lk(cache_mu);
+        if (now - cached_t < 3.0) {
+            return cached_ip;
         }
     }
-    closesocket(s);
+
+    ensure_wsa();
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    std::string result = "127.0.0.1";
+    if (s != INVALID_SOCKET) {
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(80);
+        inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
+        if (connect(s, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) == 0) {
+            sockaddr_in local{};
+            int len = sizeof(local);
+            if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &len) == 0) {
+                char ip[INET_ADDRSTRLEN]{};
+                if (inet_ntop(AF_INET, &local.sin_addr, ip, sizeof(ip))) {
+                    result = ip;
+                }
+            }
+        }
+        closesocket(s);
+    }
+
+    std::lock_guard<std::mutex> lk(cache_mu);
+    cached_ip = result;
+    cached_t = now;
     return result;
 }
 
@@ -263,6 +309,12 @@ bool DgLabSocketDevice::start(std::string& err) {
     u_long nb = 1;
     ioctlsocket(s, FIONBIO, &nb);
 
+    // Clear any stale outbound messages from previous session
+    {
+        std::lock_guard<std::mutex> lk(out_mu_);
+        outbound_.clear();
+    }
+
     listen_sock_ = (uintptr_t)s;
     stop_req_.store(false);
     running_.store(true);
@@ -279,13 +331,16 @@ bool DgLabSocketDevice::start(std::string& err) {
 
 void DgLabSocketDevice::stop() {
     if (!running_.load()) return;
-    mute();
-    Sleep(30);
+    // Request loop exit: run_loop() synchronously flushes strength-0 + clear-1/2 before closing sockets
     stop_req_.store(true);
     if (thread_.joinable()) thread_.join();
     if (listen_sock_ != ~uintptr_t(0)) {
         closesocket((SOCKET)listen_sock_);
         listen_sock_ = ~uintptr_t(0);
+    }
+    {
+        std::lock_guard<std::mutex> lk(out_mu_);
+        outbound_.clear();
     }
     running_.store(false);
     {
@@ -300,6 +355,7 @@ void DgLabSocketDevice::stop() {
 
 void DgLabSocketDevice::queue_outbound(const std::string& type, const std::string& msg) {
     std::lock_guard<std::mutex> lk(out_mu_);
+    if (outbound_.size() > 512) outbound_.erase(outbound_.begin(), outbound_.begin() + 256);
     outbound_.emplace_back(type, msg);
 }
 
@@ -350,7 +406,8 @@ void DgLabSocketDevice::mute() {
     clear_queue("B");
 }
 
-void DgLabSocketDevice::send_ws_frame(uintptr_t sock, uint8_t opcode, const std::string& payload) {
+bool DgLabSocketDevice::send_ws_frame(uintptr_t sock, uint8_t opcode, const std::string& payload) {
+    if (sock == ~uintptr_t(0)) return false;
     std::string frame;
     frame.push_back((char)(0x80 | (opcode & 0x0F)));
     size_t len = payload.size();
@@ -365,21 +422,57 @@ void DgLabSocketDevice::send_ws_frame(uintptr_t sock, uint8_t opcode, const std:
         for (int i = 7; i >= 0; --i) frame.push_back((char)((len >> (i * 8)) & 0xFF));
     }
     frame += payload;
-    send_all((SOCKET)sock, frame.data(), frame.size());
+    return send_all((SOCKET)sock, frame.data(), frame.size());
 }
 
-void DgLabSocketDevice::send_raw_json(uintptr_t sock, const std::string& json_str) {
-    send_ws_frame(sock, 0x1, json_str);
+bool DgLabSocketDevice::send_raw_json(uintptr_t sock, const std::string& json_str) {
+    return send_ws_frame(sock, 0x1, json_str);
 }
 
 void DgLabSocketDevice::handle_http_upgrade(Client& c) {
     auto pos = c.recv_buf.find("\r\n\r\n");
-    if (pos == std::string::npos) return;
+    if (pos == std::string::npos) {
+        if (c.recv_buf.size() > MAX_HTTP_HEADER_BYTES) {
+            closesocket((SOCKET)c.sock);
+            c.sock = ~uintptr_t(0);
+        }
+        return;
+    }
+    if (pos > MAX_HTTP_HEADER_BYTES) {
+        closesocket((SOCKET)c.sock);
+        c.sock = ~uintptr_t(0);
+        return;
+    }
     std::string req = c.recv_buf.substr(0, pos);
     c.recv_buf.erase(0, pos + 4);
 
-    std::string ws_key;
     std::istringstream iss(req);
+    std::string req_line;
+    if (!std::getline(iss, req_line)) {
+        closesocket((SOCKET)c.sock);
+        c.sock = ~uintptr_t(0);
+        return;
+    }
+    if (!req_line.empty() && req_line.back() == '\r') req_line.pop_back();
+
+    // Validate request line: GET /<client_id_> HTTP/1.1
+    std::string method, target_path;
+    {
+        std::istringstream rl(req_line);
+        rl >> method >> target_path;
+    }
+    auto qpos = target_path.find('?');
+    if (qpos != std::string::npos) target_path.resize(qpos);
+    std::string expected_path = "/" + client_id_;
+    if (method != "GET" || target_path != expected_path) {
+        const char* deny = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+        send_all((SOCKET)c.sock, deny, std::strlen(deny));
+        closesocket((SOCKET)c.sock);
+        c.sock = ~uintptr_t(0);
+        return;
+    }
+
+    std::string ws_key;
     std::string line;
     while (std::getline(iss, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -405,7 +498,11 @@ void DgLabSocketDevice::handle_http_upgrade(Client& c) {
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
         "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
-    send_all((SOCKET)c.sock, resp.data(), resp.size());
+    if (!send_all((SOCKET)c.sock, resp.data(), resp.size())) {
+        closesocket((SOCKET)c.sock);
+        c.sock = ~uintptr_t(0);
+        return;
+    }
     c.upgraded = true;
     c.target_id = generate_uuid_v4();
 
@@ -415,72 +512,84 @@ void DgLabSocketDevice::handle_http_upgrade(Client& c) {
         {"targetId", c.target_id},
         {"message", "targetId"},
     };
-    send_raw_json(c.sock, bind_msg.dump());
+    if (!send_raw_json(c.sock, bind_msg.dump())) {
+        closesocket((SOCKET)c.sock);
+        c.sock = ~uintptr_t(0);
+    }
 }
 
 void DgLabSocketDevice::handle_json_message(Client& c, const std::string& text) {
-    nlohmann::json data;
     try {
-        data = nlohmann::json::parse(text);
-    } catch (...) {
-        return;
-    }
-    std::string mtype = data.value("type", "");
-    std::string message = data.value("message", "");
+        auto data = nlohmann::json::parse(text);
+        if (!data.is_object()) return;
 
-    if (mtype == "bind") {
-        if (message == "DGLAB") {
-            std::string app_target = data.value("targetId", c.target_id);
-            if (!app_target.empty()) c.target_id = app_target;
-            nlohmann::json ok = {
-                {"type", "bind"},
-                {"clientId", client_id_},
-                {"targetId", c.target_id},
-                {"message", "200"},
-            };
-            send_raw_json(c.sock, ok.dump());
-            c.bound = true;
-            // Zero channels to prompt App to report channel limits
-            for (const char* ch : {"A", "B"}) {
-                nlohmann::json z = {
-                    {"type", "msg"},
+        std::string mtype = json_str_field(data, "type");
+        std::string message = json_str_field(data, "message");
+
+        if (mtype == "bind") {
+            if (message == "DGLAB") {
+                std::string app_target = json_str_field(data, "targetId", c.target_id);
+                if (!app_target.empty()) c.target_id = app_target;
+                nlohmann::json ok = {
+                    {"type", "bind"},
                     {"clientId", client_id_},
                     {"targetId", c.target_id},
-                    {"message", cmd_strength(ch, 0, 2)},
+                    {"message", "200"},
                 };
-                send_raw_json(c.sock, z.dump());
+                if (!send_raw_json(c.sock, ok.dump())) {
+                    closesocket((SOCKET)c.sock);
+                    c.sock = ~uintptr_t(0);
+                    return;
+                }
+                c.bound = true;
+                // Zero channels to prompt App to report channel limits
+                for (const char* ch : {"A", "B"}) {
+                    nlohmann::json z = {
+                        {"type", "msg"},
+                        {"clientId", client_id_},
+                        {"targetId", c.target_id},
+                        {"message", cmd_strength(ch, 0, 2)},
+                    };
+                    if (!send_raw_json(c.sock, z.dump())) {
+                        closesocket((SOCKET)c.sock);
+                        c.sock = ~uintptr_t(0);
+                        return;
+                    }
+                }
+                log_info("DG-LAB App 已绑定 targetId=" + c.target_id);
             }
-            log_info("DG-LAB App 已绑定 targetId=" + c.target_id);
+            return;
         }
-        return;
-    }
 
-    if (mtype == "msg") {
-        if (message.rfind("strength-", 0) == 0) {
-            int sa = 0, sb = 0, la = 100, lb = 100;
-            if (std::sscanf(message.c_str(), "strength-%d+%d+%d+%d", &sa, &sb, &la, &lb) == 4) {
-                std::lock_guard<std::mutex> lk(state_mu_);
-                state_.strength_a = sa;
-                state_.strength_b = sb;
-                state_.limit_a = la;
-                state_.limit_b = lb;
-            }
-        } else if (message.rfind("feedback-", 0) == 0) {
-            int btn = 0;
-            if (std::sscanf(message.c_str(), "feedback-%d", &btn) == 1 && on_event_) {
-                Event ev;
-                ev.kind = EventKind::FeedbackButton;
-                ev.t = monotonic_now();
-                ev.button = btn;
-                ev.source = "dglab";
-                on_event_(ev);
+        if (mtype == "msg") {
+            if (message.rfind("strength-", 0) == 0) {
+                int sa = 0, sb = 0, la = 100, lb = 100;
+                if (std::sscanf(message.c_str(), "strength-%d+%d+%d+%d", &sa, &sb, &la, &lb) == 4) {
+                    std::lock_guard<std::mutex> lk(state_mu_);
+                    state_.strength_a = std::clamp(sa, 0, 200);
+                    state_.strength_b = std::clamp(sb, 0, 200);
+                    state_.limit_a = std::clamp(la, 0, 200);
+                    state_.limit_b = std::clamp(lb, 0, 200);
+                }
+            } else if (message.rfind("feedback-", 0) == 0) {
+                int btn = 0;
+                if (std::sscanf(message.c_str(), "feedback-%d", &btn) == 1 && on_event_) {
+                    Event ev;
+                    ev.kind = EventKind::FeedbackButton;
+                    ev.t = monotonic_now();
+                    ev.button = btn;
+                    ev.source = "dglab";
+                    on_event_(ev);
+                }
             }
         }
+    } catch (...) {
+        // Ignore malformed JSON / type errors without crashing the WebSocket thread
     }
 }
 
 void DgLabSocketDevice::handle_ws_frames(Client& c) {
-    while (c.recv_buf.size() >= 2) {
+    while (c.sock != ~uintptr_t(0) && c.recv_buf.size() >= 2) {
         const uint8_t* p = reinterpret_cast<const uint8_t*>(c.recv_buf.data());
         uint8_t opcode = p[0] & 0x0F;
         bool masked = (p[1] & 0x80) != 0;
@@ -496,8 +605,16 @@ void DgLabSocketDevice::handle_ws_frames(Client& c) {
             for (int i = 0; i < 8; ++i) plen = (plen << 8) | p[2 + i];
             hdr = 10;
         }
+        // Check hard payload limit BEFORE computing hdr + mask_len + plen to prevent uint64 overflow & bad_alloc!
+        if (plen > MAX_WS_PAYLOAD_BYTES) {
+            send_ws_frame(c.sock, 0x8, {});
+            closesocket((SOCKET)c.sock);
+            c.sock = ~uintptr_t(0);
+            return;
+        }
         size_t mask_len = masked ? 4 : 0;
-        if (c.recv_buf.size() < hdr + mask_len + plen) return;
+        size_t frame_total = hdr + mask_len + (size_t)plen;
+        if (c.recv_buf.size() < frame_total) return;
 
         std::string payload;
         payload.resize((size_t)plen);
@@ -506,7 +623,7 @@ void DgLabSocketDevice::handle_ws_frames(Client& c) {
         for (size_t i = 0; i < (size_t)plen; ++i) {
             payload[i] = masked ? (char)(body[i] ^ mask[i % 4]) : (char)body[i];
         }
-        c.recv_buf.erase(0, hdr + mask_len + (size_t)plen);
+        c.recv_buf.erase(0, frame_total);
 
         if (opcode == 0x8) { // Close
             send_ws_frame(c.sock, 0x8, {});
@@ -514,7 +631,11 @@ void DgLabSocketDevice::handle_ws_frames(Client& c) {
             c.sock = ~uintptr_t(0);
             return;
         } else if (opcode == 0x9) { // Ping -> Pong
-            send_ws_frame(c.sock, 0xA, payload);
+            if (!send_ws_frame(c.sock, 0xA, payload)) {
+                closesocket((SOCKET)c.sock);
+                c.sock = ~uintptr_t(0);
+                return;
+            }
         } else if (opcode == 0x1) { // Text
             handle_json_message(c, payload);
         }
@@ -525,92 +646,128 @@ void DgLabSocketDevice::run_loop() {
     std::vector<Client> clients;
     double last_hb = monotonic_now();
 
-    while (!stop_req_.load()) {
-        // Accept new connections
-        SOCKET cs = accept((SOCKET)listen_sock_, nullptr, nullptr);
-        if (cs != INVALID_SOCKET) {
-            u_long nb = 1;
-            ioctlsocket(cs, FIONBIO, &nb);
-            Client c;
-            c.sock = (uintptr_t)cs;
-            clients.push_back(std::move(c));
-        }
-
-        // Poll sockets
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        for (const auto& c : clients) {
-            if (c.sock != ~uintptr_t(0)) FD_SET((SOCKET)c.sock, &rfds);
-        }
-        timeval tv{0, 20000}; // 20ms
-        if (!clients.empty()) {
-            select(0, &rfds, nullptr, nullptr, &tv);
-        } else {
-            Sleep(20);
-        }
-
-        char buf[4096];
-        for (auto& c : clients) {
-            if (c.sock == ~uintptr_t(0)) continue;
-            if (FD_ISSET((SOCKET)c.sock, &rfds)) {
-                int n = recv((SOCKET)c.sock, buf, sizeof(buf), 0);
-                if (n <= 0) {
-                    int werr = WSAGetLastError();
-                    if (n == 0 || werr != WSAEWOULDBLOCK) {
-                        closesocket((SOCKET)c.sock);
-                        c.sock = ~uintptr_t(0);
-                        continue;
-                    }
+    try {
+        while (!stop_req_.load()) {
+            // Accept new connections (enforce MAX_WS_CLIENTS < FD_SETSIZE)
+            SOCKET cs = accept((SOCKET)listen_sock_, nullptr, nullptr);
+            if (cs != INVALID_SOCKET) {
+                if (clients.size() >= MAX_WS_CLIENTS) {
+                    closesocket(cs);
                 } else {
-                    c.recv_buf.append(buf, (size_t)n);
-                    if (!c.upgraded) handle_http_upgrade(c);
-                    if (c.upgraded && c.sock != ~uintptr_t(0)) handle_ws_frames(c);
+                    u_long nb = 1;
+                    ioctlsocket(cs, FIONBIO, &nb);
+                    Client c;
+                    c.sock = (uintptr_t)cs;
+                    clients.push_back(std::move(c));
                 }
             }
-        }
 
-        // Remove closed clients
-        clients.erase(std::remove_if(clients.begin(), clients.end(),
-                                     [](const Client& c) { return c.sock == ~uintptr_t(0); }),
-                      clients.end());
-
-        // Drain outbound messages
-        std::vector<std::pair<std::string, std::string>> to_send;
-        {
-            std::lock_guard<std::mutex> lk(out_mu_);
-            to_send.swap(outbound_);
-        }
-        double now = monotonic_now();
-        if (now - last_hb >= 25.0) {
-            last_hb = now;
-            to_send.emplace_back("heartbeat", "200");
-        }
-        for (const auto& [type, msg] : to_send) {
+            // Poll sockets
+            fd_set rfds;
+            FD_ZERO(&rfds);
             for (const auto& c : clients) {
-                if (!c.bound || c.sock == ~uintptr_t(0)) continue;
-                nlohmann::json pkt = {
-                    {"type", type},
-                    {"clientId", client_id_},
-                    {"targetId", c.target_id},
-                    {"message", msg},
-                };
-                send_raw_json(c.sock, pkt.dump());
+                if (c.sock != ~uintptr_t(0)) FD_SET((SOCKET)c.sock, &rfds);
+            }
+            timeval tv{0, 20000}; // 20ms
+            if (!clients.empty()) {
+                select(0, &rfds, nullptr, nullptr, &tv);
+            } else {
+                Sleep(20);
+            }
+
+            char buf[4096];
+            for (auto& c : clients) {
+                if (c.sock == ~uintptr_t(0)) continue;
+                if (FD_ISSET((SOCKET)c.sock, &rfds)) {
+                    int n = recv((SOCKET)c.sock, buf, sizeof(buf), 0);
+                    if (n <= 0) {
+                        int werr = WSAGetLastError();
+                        if (n == 0 || werr != WSAEWOULDBLOCK) {
+                            closesocket((SOCKET)c.sock);
+                            c.sock = ~uintptr_t(0);
+                            continue;
+                        }
+                    } else {
+                        if (c.recv_buf.size() + (size_t)n > MAX_RECV_BUF_BYTES) {
+                            closesocket((SOCKET)c.sock);
+                            c.sock = ~uintptr_t(0);
+                            continue;
+                        }
+                        c.recv_buf.append(buf, (size_t)n);
+                        if (!c.upgraded) handle_http_upgrade(c);
+                        if (c.upgraded && c.sock != ~uintptr_t(0)) handle_ws_frames(c);
+                    }
+                }
+            }
+
+            // Drain outbound messages
+            std::vector<std::pair<std::string, std::string>> to_send;
+            {
+                std::lock_guard<std::mutex> lk(out_mu_);
+                to_send.swap(outbound_);
+            }
+            double now = monotonic_now();
+            if (now - last_hb >= 25.0) {
+                last_hb = now;
+                to_send.emplace_back("heartbeat", "200");
+            }
+            for (const auto& [type, msg] : to_send) {
+                for (auto& c : clients) {
+                    if (!c.bound || c.sock == ~uintptr_t(0)) continue;
+                    nlohmann::json pkt = {
+                        {"type", type},
+                        {"clientId", client_id_},
+                        {"targetId", c.target_id},
+                        {"message", msg},
+                    };
+                    if (!send_raw_json(c.sock, pkt.dump())) {
+                        closesocket((SOCKET)c.sock);
+                        c.sock = ~uintptr_t(0);
+                    }
+                }
+            }
+
+            // Remove closed clients
+            clients.erase(std::remove_if(clients.begin(), clients.end(),
+                                         [](const Client& c) { return c.sock == ~uintptr_t(0); }),
+                          clients.end());
+
+            // Update bound count & connected state
+            int bound_count = 0;
+            for (const auto& c : clients) if (c.bound) ++bound_count;
+            {
+                std::lock_guard<std::mutex> lk(state_mu_);
+                state_.app_count = bound_count;
+                state_.connected = bound_count > 0;
+                state_.status = bound_count > 0 ? "App 已绑定" : "等待手机 App 扫码连接";
             }
         }
-
-        // Update bound count & connected state
-        int bound_count = 0;
-        for (const auto& c : clients) if (c.bound) ++bound_count;
-        {
-            std::lock_guard<std::mutex> lk(state_mu_);
-            state_.app_count = bound_count;
-            state_.connected = bound_count > 0;
-            state_.status = bound_count > 0 ? "App 已绑定" : "等待手机 App 扫码连接";
-        }
+    } catch (const std::exception& ex) {
+        log_error(std::string("DG-LAB WebSocket 循环异常：") + ex.what());
+    } catch (...) {
+        log_error("DG-LAB WebSocket 循环发生未知异常");
     }
 
+    // SAFETY.md: synchronously deliver strength-0 and clear-1/2 to every bound App BEFORE Close frame!
+    static const std::string kShutdownMuteMsgs[4] = {
+        cmd_strength("A", 0, 2),
+        cmd_strength("B", 0, 2),
+        cmd_clear("A"),
+        cmd_clear("B"),
+    };
     for (auto& c : clients) {
         if (c.sock != ~uintptr_t(0)) {
+            if (c.bound) {
+                for (const auto& m : kShutdownMuteMsgs) {
+                    nlohmann::json pkt = {
+                        {"type", "msg"},
+                        {"clientId", client_id_},
+                        {"targetId", c.target_id},
+                        {"message", m},
+                    };
+                    if (!send_raw_json(c.sock, pkt.dump())) break;
+                }
+            }
             send_ws_frame(c.sock, 0x8, {});
             closesocket((SOCKET)c.sock);
         }

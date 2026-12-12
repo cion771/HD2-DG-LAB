@@ -2,6 +2,7 @@
 #include "version.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -50,27 +51,62 @@ std::filesystem::path find_local_addon_dir() {
     return {};
 }
 
+std::string strip_lua_comments(const std::string& text) {
+    std::istringstream iss(text);
+    std::ostringstream oss;
+    std::string line;
+    while (std::getline(iss, line)) {
+        bool in_single = false, in_double = false;
+        size_t cut = line.size();
+        for (size_t i = 0; i < line.size(); ++i) {
+            char ch = line[i];
+            if (ch == '\'' && !in_double) in_single = !in_single;
+            else if (ch == '"' && !in_single) in_double = !in_double;
+            else if (!in_single && !in_double && ch == '-' && i + 1 < line.size() && line[i + 1] == '-') {
+                cut = i;
+                break;
+            }
+        }
+        oss << line.substr(0, cut) << "\n";
+    }
+    return oss.str();
+}
+
+bool is_reparse_or_symlink(const std::filesystem::path& p) {
+    DWORD attrs = GetFileAttributesW(p.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return true;
+    }
+    std::error_code ec;
+    auto st = std::filesystem::symlink_status(p, ec);
+    return !ec && std::filesystem::is_symlink(st);
+}
+
 } // namespace
 
 BridgeConfig parse_bridge_config(const std::string& text) {
     BridgeConfig out;
+    std::string clean = strip_lua_comments(text);
     std::smatch m;
-    if (std::regex_search(text, m, std::regex(R"(mode\s*=\s*'([A-Za-z0-9_]+)')"))) {
+    if (std::regex_search(clean, m, std::regex(R"(mode\s*=\s*['"]([A-Za-z0-9_]+)['"])"))) {
         out.mode = m[1].str();
     }
-    if (std::regex_search(text, m, std::regex(R"(source\s*=\s*'([A-Za-z0-9_]+)')"))) {
+    if (std::regex_search(clean, m, std::regex(R"(source\s*=\s*['"]([A-Za-z0-9_]+)['"])"))) {
         out.source = m[1].str();
     }
-    if (std::regex_search(text, m, std::regex(R"(transport\s*=\s*'([A-Za-z0-9_]+)')"))) {
+    if (std::regex_search(clean, m, std::regex(R"(transport\s*=\s*['"]([A-Za-z0-9_]+)['"])"))) {
         out.transport = m[1].str();
     }
-    if (std::regex_search(text, m, std::regex(R"(port\s*=\s*(\d+))"))) {
+    if (std::regex_search(clean, m, std::regex(R"(port\s*=\s*(\d+))"))) {
         try { out.port = std::stoi(m[1].str()); } catch (...) {}
     }
-    if (std::regex_search(text, m, std::regex(R"(interval\s*=\s*([\d.]+))"))) {
-        try { out.interval = std::stod(m[1].str()); } catch (...) {}
+    if (std::regex_search(clean, m, std::regex(R"(interval\s*=\s*([\d.]+))"))) {
+        try {
+            double v = std::stod(m[1].str());
+            if (std::isfinite(v)) out.interval = v;
+        } catch (...) {}
     }
-    if (std::regex_search(text, m, std::regex(R"(profile\s*=\s*'([A-Za-z0-9_]+)')"))) {
+    if (std::regex_search(clean, m, std::regex(R"(profile\s*=\s*['"]([A-Za-z0-9_]+)['"])"))) {
         out.profile = m[1].str();
     }
     return out;
@@ -115,7 +151,7 @@ bool write_bridge_config(const std::filesystem::path& bridge_dir, const BridgeCo
         err = "port 必须在 1024..65535";
         return false;
     }
-    if (cfg.interval < 0.02 || cfg.interval > 5.0) {
+    if (!std::isfinite(cfg.interval) || cfg.interval < 0.02 || cfg.interval > 5.0) {
         err = "interval 必须在 0.02..5.0 秒";
         return false;
     }
@@ -150,8 +186,8 @@ Mdl3Environment detect_mdl3_environment() {
 
     wchar_t local_buf[MAX_PATH]{};
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local_buf, MAX_PATH);
-    std::filesystem::path la_root = (n > 0) ? (std::filesystem::path(local_buf) / L"MDL3") : std::filesystem::path();
-    std::filesystem::path la_mods = (n > 0) ? (std::filesystem::path(local_buf) / L"MDL" / L"Helldivers2" / L"Mods") : std::filesystem::path();
+    std::filesystem::path la_root = (n > 0 && n < MAX_PATH) ? (std::filesystem::path(local_buf) / L"MDL3") : std::filesystem::path();
+    std::filesystem::path la_mods = (n > 0 && n < MAX_PATH) ? (std::filesystem::path(local_buf) / L"MDL" / L"Helldivers2" / L"Mods") : std::filesystem::path();
 
     if (std::filesystem::exists(pd_root, ec)) {
         env.mdl3_installed = true;
@@ -177,11 +213,23 @@ Mdl3Environment detect_mdl3_environment() {
 
 bool deploy_mdl3_mod(const std::filesystem::path& addon_src, const std::filesystem::path& mods_dir, std::string& err) {
     std::error_code ec;
+    if (!mods_dir.is_absolute()) {
+        err = "目标 Mods 目录必须是绝对路径";
+        return false;
+    }
+    if (is_reparse_or_symlink(mods_dir)) {
+        err = "拒绝向符号链接或目录联接部署";
+        return false;
+    }
     if (!std::filesystem::exists(addon_src / L"mod.lua", ec)) {
         err = "找不到 addon 源码目录（缺少 mod.lua）";
         return false;
     }
     auto dst = mods_dir / L"hd2coyote";
+    if (is_reparse_or_symlink(dst)) {
+        err = "目标 hd2coyote 是符号链接或目录联接，已拒绝覆盖";
+        return false;
+    }
     std::filesystem::create_directories(dst, ec);
     if (ec) {
         err = "无法创建目录 " + wide_to_utf8(dst.wstring()) + "：" + ec.message();
@@ -200,7 +248,19 @@ bool deploy_mdl3_mod(const std::filesystem::path& addon_src, const std::filesyst
 
 bool undeploy_mdl3_mod(const std::filesystem::path& mods_dir, std::string& err) {
     std::error_code ec;
+    if (!mods_dir.is_absolute()) {
+        err = "目标 Mods 目录必须是绝对路径";
+        return false;
+    }
+    if (is_reparse_or_symlink(mods_dir)) {
+        err = "拒绝在符号链接或目录联接中删除";
+        return false;
+    }
     auto dst = mods_dir / L"hd2coyote";
+    if (is_reparse_or_symlink(dst)) {
+        err = "目标 hd2coyote 是符号链接或目录联接，已拒绝删除";
+        return false;
+    }
     if (!std::filesystem::exists(dst, ec)) {
         err = "当前未部署 hd2coyote 目录";
         return false;

@@ -109,11 +109,11 @@ return {
         if not active then return end
         last_dt = dt
         -- MDL3 的 on_update 就是每帧回调：不再需要包装游戏全局 update
-        bridge.guard(bridge.update, bridge, dt)
+        bridge.guard(bridge.update, dt)
     end,
 
     on_setting = function(_, key, value)
-        H.log.log('选项变更：' .. tostring(key) .. '=' .. tostring(value))
+        bridge.guard(bridge.set_option, key, value)
     end,
 
     on_disable = function()
